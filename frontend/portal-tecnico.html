@@ -2227,10 +2227,8 @@
 
     function renderServiceAction(s, status) {
       const id = escapeHtml(String(s.id));
-      if (status === 'agendado') return `<button class="primary" onclick="startDisplacement('${id}')">Iniciar deslocamento</button>`;
-      if (status === 'em_deslocamento') return `<button class="primary" onclick="markArrived('${id}')">Cheguei no local</button>`;
-      if (status === 'cheguei') return `<button class="primary" onclick="startService('${id}')">Iniciar servico</button>`;
-      if (status === 'em_execucao') return `<button class="primary" onclick="openFinishModal('${id}')">Finalizar servico</button>`;
+      if (['agendado','em_deslocamento','cheguei'].includes(status)) return `<button class="primary" onclick="startService('${id}')">Iniciar servico</button>`;
+      if (status === 'em_execucao') return `<button class="primary" onclick="finishService('${id}')">Finalizar servico</button>`;
       if (status === 'problema') return '<button class="danger-soft" disabled>Problema registrado</button>';
       return '<button class="secondary" disabled>Finalizado</button>';
     }
@@ -2351,22 +2349,39 @@
       if (!beginServiceAction(id)) return;
       try {
       if (!ensureNoOtherActiveService(id)) return;
-      const s = ensureServiceStatus(id, ['cheguei'], 'Inicio do servico');
+      const s = ensureServiceStatus(id, ['agendado','em_deslocamento','cheguei'], 'Inicio do servico');
       if (!s) return;
       const inicio = nowIso();
+      const chegada = s.chegada_hora || inicio;
+      const gps = s.chegada_hora ? null : await getGps();
       const payload = {
         exec_status:'em_execucao',
         inicio_hora:inicio,
-        tempo_espera:minutesBetween(s?.chegada_hora, inicio),
+        chegada_hora:chegada,
+        chegada_lat:s.chegada_lat ?? (gps ? gps.lat : null),
+        chegada_lng:s.chegada_lng ?? (gps ? gps.lng : null),
+        tempo_espera:minutesBetween(chegada, inicio),
       };
       updateLocalService(id, payload);
-      const persisted = await persistService(id, payload, 'Servico iniciado.');
+      const persisted = await persistService(id, payload, gps ? 'Servico iniciado e chegada registrada com GPS.' : 'Servico iniciado.');
       if (!persisted) return;
+      if (!s.chegada_hora) {
+        const arrivalEvent = await recordEvent('chegada', 'Chegada registrada', describeService(s), s, gps);
+        if (!arrivalEvent?.deduplicated) addHistory(`Chegada registrada: ${describeService(s)}.`);
+      }
       const event = await recordEvent('inicio', 'Servico iniciado', describeService(s), s, null);
       if (!event?.deduplicated) addHistory(`Inicio de servico registrado: ${describeService(s)}.`);
       } finally {
         endServiceAction(id);
       }
+    }
+
+    async function finishService(id) {
+      state.finishServiceId = id;
+      state.finishState = 'ok';
+      document.getElementById('service-problem-text').value = '';
+      document.querySelectorAll('#service-checklist input').forEach(cb => cb.checked = true);
+      await confirmFinishService();
     }
 
     function openFinishModal(id) {
@@ -2402,7 +2417,11 @@
         toast('Descreva o problema encontrado.', 'err');
         return;
       }
-      const s = state.services.find(item => String(item.id) === String(id));
+      const allowedStatuses = state.finishState === 'problema'
+        ? ['agendado','em_deslocamento','cheguei','em_execucao']
+        : ['em_execucao'];
+      const s = ensureServiceStatus(id, allowedStatuses, state.finishState === 'problema' ? 'Problema' : 'Finalizacao');
+      if (!s) return;
       const fim = nowIso();
       const checked = Array.from(document.querySelectorAll('#service-checklist input')).map(cb => ({
         item: cb.dataset.item,
