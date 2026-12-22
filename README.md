@@ -46,6 +46,7 @@ A secure Node.js backend API for the Letec logistics system that proxies Supabas
 - `PATCH /api/customers/:id/addresses/:addressId/location` - Salva coordenada manual da unidade
 - `POST /api/services/:id/promote-arrival-location` - Usa GPS de chegada do tecnico como coordenada do cadastro
 - `GET /api/services` - Get all services
+- `GET /api/customers/:id/addresses/:addressId/service-history` - Historico da unidade e sugestao de tecnico; aceita `tipo` repetido para priorizar tipos de servico
 - `POST /api/services` - Create a new service
 - `GET /api/technicians` - Get all technicians
 - `GET /api/service-types` - Get all service types

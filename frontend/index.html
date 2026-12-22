@@ -5448,6 +5448,9 @@ async function carregarVeiculos(){
               <button class="client-btn secondary" onclick="loadClientHistory()" title="Atualizar histórico" style="min-height:32px;padding:0 10px;font-size:12px">Atualizar</button>
             </div>
             <div class="client-history-filters">
+              <select id="cli-history-address-filter" class="fsel" onchange="loadClientHistory()">
+                <option value="">Selecione uma unidade</option>
+              </select>
               <select id="cli-history-status-filter" class="fsel" onchange="renderClientHistoryTimeline()">
                 <option value="">Todos</option>
                 <option value="executado">Executados</option>
@@ -10745,6 +10748,7 @@ function openEditSvc(id) {
               <div class="svc-edit-field">
                 <label class="svc-edit-label">Técnicos</label>
                 <div id="ed-tecnicos-container" class="tecnicos-container svc-edit-checklist"></div>
+                <div id="ed-tech-suggestion" class="svc-edit-help" aria-live="polite">Selecione uma unidade para consultar sugestões de técnico.</div>
               </div>
               <div class="svc-edit-field">
                 <label class="svc-edit-label" for="ed-vei">Veículo</label>
@@ -10782,11 +10786,15 @@ function openEditSvc(id) {
   currentDelId = {type:'svc', id};
   modal.classList.add('open');
   renderTecnicos(tecnicosSelecionados, 'ed-tecnicos-container');
-  carregarTecnicos().then(() => renderTecnicos(getServiceTecnicosIds(s), 'ed-tecnicos-container'));
+  carregarTecnicos().then(() => {
+    renderTecnicos(getServiceTecnicosIds(s), 'ed-tecnicos-container');
+    loadServiceTechnicianRecommendation('ed');
+  });
   carregarVeiculos().then(() => { renderVeiculosSelect('ed-vei', s.veiculo || ''); updateEditRodizioAlert(); });
   renderTiposCheckbox(tiposSelecionados, 'ed-tipos-container');
   bindTiposPreview('ed-tipos-preview', 'ed-tipos-container');
-  initServicoClienteSelect('ed', clienteIdSelecionado, s.cliente || s.cl || '');
+  bindServiceTechnicianRecommendation('ed');
+  initServicoClienteSelect('ed', clienteIdSelecionado, s.cliente || s.cl || '', s.customer_address_id || '');
   updateEditServiceStatusBadge();
   updateEditRodizioAlert();
 }
@@ -14030,6 +14038,9 @@ let clienteContratosDraft = [];
 let clienteEnderecosDraft = [];
 let clienteContatosDraft = [];
 let clienteHistoricoDraft = [];
+let clienteHistoricoTotal = 0;
+let clientHistoryRequestId = 0;
+const serviceTechSuggestionRequests = { ns: 0, ed: 0 };
 let clientModalInitialSnapshot = '';
 let clientAllowDuplicateOnce = false;
 const servicoEnderecosCache = {};
@@ -15000,7 +15011,7 @@ function updateClientCentralSummary() {
     const cards = [
       ['Status', normalizeClienteStatus(cliente.status_operacional) || 'Prospect', cliente.is_incomplete ? 'Cadastro incompleto' : 'Cadastro completo'],
       ['Próximo atendimento', formatDateBr(nextContract?.data_proximo_atendimento || nextContract?.proxima_execucao_sugerida) || 'Sem previsão', nextContract?.tipo_servico || 'Sem contrato vinculado'],
-      ['Último atendimento', formatDateBr(lastService?.date || lastService?.data || lastService?.data_atendimento) || 'Sem histórico', lastService?.tipo_servico || lastService?.servico || ''],
+      ['Último atendimento', formatDateBr(lastService?.date || lastService?.data || lastService?.data_atendimento) || 'Sem histórico', lastService?.tiposervico || lastService?.tipo_servico || lastService?.tipoServico || lastService?.servico || lastService?.sc || ''],
       ['Serviços ativos', String(clienteContratosDraft.filter(item => String(item.status_contrato || 'Ativo').toLowerCase() === 'ativo').length), `${clienteContratosDraft.length} contrato(s) cadastrados`],
       ['Pendências cadastrais', String(quality.missing.length), quality.missing.slice(0, 2).join(', ') || 'Sem pendências críticas'],
       ['Contatos', String(clienteContatosDraft.length), clienteContatosDraft.find(item => item.is_primary)?.nome || 'Sem contato principal']
@@ -15890,7 +15901,8 @@ function renderClientHistoryTimeline() {
     const serviceDate = String(service.date || service.data || service.dt || service.data_atendimento || '').slice(0, 10);
     const status = normalizeText(service.exec_status || service.status || service.st || '');
     const serviceName = normalizeText(service.tiposervico || service.tipo_servico || service.tipoServico || service.sc || service.servico || '');
-    const tech = normalizeText(service.tecnico || service.equipe || service.motorista || '');
+    const tech = normalizeText((service.history_technicians || []).map(item => item.nome).join(' ')
+      || service.tecnico || service.equipe || service.motorista || '');
     if (from && serviceDate && serviceDate < from) return false;
     if (to && serviceDate && serviceDate > to) return false;
     if (statusFilter) {
@@ -15905,7 +15917,10 @@ function renderClientHistoryTimeline() {
     contentEl.innerHTML = '<div style="text-align:center;color:var(--text3);font-size:12px">Nenhum histórico encontrado para os filtros.</div>';
     return;
   }
-  contentEl.innerHTML = rows.map(service => {
+  const historyNote = clienteHistoricoTotal > clienteHistoricoDraft.length
+    ? `Exibindo os ${clienteHistoricoDraft.length} atendimentos mais recentes de ${clienteHistoricoTotal}.`
+    : `${clienteHistoricoDraft.length} atendimento(s) nesta unidade.`;
+  contentEl.innerHTML = `<div style="padding:6px 8px;color:var(--text3);font-size:10px">${sanitize(historyNote)}</div>${rows.map(service => {
     const serviceDate = service.date || service.data || service.dt || service.data_atendimento;
     const status = service.exec_status || service.status || service.st || 'agendado';
     const statusMeta = {
@@ -15918,7 +15933,12 @@ function renderClientHistoryTimeline() {
     }[normalizeText(status)] || { label: status, color: 'var(--text3)' };
     const tipoServico = service.tiposervico || service.tipo_servico || service.tipoServico || service.sc || service.servico || 'Serviço';
     const os = service.os || service.OS || service.numero_os || '';
-    const tecnico = service.tecnico || service.equipe || service.motorista || '';
+    const historyTechnicians = Array.isArray(service.history_technicians) ? service.history_technicians : [];
+    const technicianNames = historyTechnicians.map(item => item.nome).filter(Boolean).join(' / ');
+    const technicianLabel = historyTechnicians.some(item => item.source === 'confirmed')
+      ? 'Executado por'
+      : technicianNames ? 'Equipe atribuída' : '';
+    const tecnico = technicianNames || service.tecnico || service.equipe || service.motorista || '';
     const produtos = service.produtos_usados || service.produtos || '';
     const valor = service.valor ? ` · R$ ${sanitize(String(service.valor))}` : '';
     return `
@@ -15927,58 +15947,77 @@ function renderClientHistoryTimeline() {
           <span>${sanitize(formatDateBr(serviceDate) || 'Sem data')} ${os ? `· OS ${sanitize(os)}` : ''}</span>
           <span style="color:${statusMeta.color};font-weight:800">${sanitize(statusMeta.label)}</span>
         </div>
-        <div style="color:var(--text2);margin-top:3px">${sanitize(tipoServico)}${tecnico ? ` · ${sanitize(tecnico)}` : ''}${valor}</div>
+        <div style="color:var(--text2);margin-top:3px">${sanitize(tipoServico)}${tecnico ? ` · ${sanitize(technicianLabel ? `${technicianLabel}: ` : '')}${sanitize(tecnico)}` : ''}${valor}</div>
         ${service.observacao_tecnica || service.observacoes ? `<div style="color:var(--text3);margin-top:3px">${sanitize(service.observacao_tecnica || service.observacoes)}</div>` : ''}
         ${produtos ? `<div style="color:var(--blue2);margin-top:3px;font-family:var(--mono)">Produtos: ${sanitize(produtos)}</div>` : ''}
         ${service.endereco ? `<div style="color:var(--text3);margin-top:3px">${sanitize(String(service.endereco).substring(0,70))}${String(service.endereco).length > 70 ? '...' : ''}</div>` : ''}
       </div>
     `;
-  }).join('');
+  }).join('')}`;
+}
+
+async function loadClientHistoryAddresses(customerId) {
+  const select = document.getElementById('cli-history-address-filter');
+  if (!select || !customerId) return [];
+  if (String(select.dataset.customerId || '') === String(customerId) && select.options.length > 1) {
+    return Array.from(select.options).slice(1).map(option => ({ id: option.value }));
+  }
+
+  const previousAddressId = select.value;
+  select.innerHTML = '<option value="">Carregando unidades...</option>';
+  const addresses = await requestBackendJson(`/api/customers/${encodeURIComponent(customerId)}/addresses?include_inactive=true`);
+  const items = Array.isArray(addresses) ? addresses.filter(item => item?.id) : [];
+  select.innerHTML = [
+    '<option value="">Selecione uma unidade</option>',
+    ...items.map(item => {
+      const label = item.label || (item.is_primary ? 'Principal' : 'Unidade');
+      const address = item.endereco_completo || item.endereco || buildClientAddress(item) || 'Endereço sem descrição';
+      const inactive = item.ativo === false ? ' · inativa' : '';
+      return `<option value="${escapeHtmlAttr(item.id)}">${sanitize(`${label}: ${address}${inactive}`)}</option>`;
+    })
+  ].join('');
+  select.dataset.customerId = String(customerId);
+
+  const selected = items.find(item => String(item.id) === String(previousAddressId))
+    || items.find(item => item.ativo !== false && item.is_primary)
+    || items.find(item => item.ativo !== false)
+    || items[0];
+  if (selected) select.value = String(selected.id);
+  return items;
 }
 
 async function loadClientHistory() {
   if (!clienteEditando) return;
-  
+  const requestId = ++clientHistoryRequestId;
   const contentEl = document.getElementById('cli-historico-content');
   contentEl.innerHTML = '<div style="text-align:center;color:var(--text3);font-size:12px">Carregando histórico...</div>';
   
   try {
-    const nomeCliente = String(clienteEditando.nome || '').trim();
-    if (!nomeCliente) {
-      contentEl.innerHTML = '<div style="text-align:center;color:var(--text3);font-size:12px">Cliente sem nome para consulta</div>';
+    await loadClientHistoryAddresses(clienteEditando.id);
+    if (clientHistoryRequestId !== requestId) return;
+    const addressId = document.getElementById('cli-history-address-filter')?.value || '';
+    if (!addressId) {
+      clienteHistoricoDraft = [];
+      clienteHistoricoTotal = 0;
+      contentEl.innerHTML = '<div style="text-align:center;color:var(--text3);font-size:12px">Este cliente ainda não tem unidades cadastradas para consultar o histórico.</div>';
       return;
     }
 
-    // Buscar serviços do cliente pelo nome canônico disponível no cadastro atual
-    const response = await fetch(`${API_BASE_URL}/api/services?cliente=${encodeURIComponent(nomeCliente)}&limit=10`);
-    if (!response.ok) throw new Error('Erro ao carregar histórico');
-    
-    const demoNames = new Set([
-      'cliente a - empresa xyz',
-      'cliente b - shopping center',
-      'cliente c - condomínio abc',
-      'cliente d - escritório central',
-      'cliente e - residencial',
-      'cliente f - indústria abc'
-    ]);
-    const services = (await response.json()).filter(service => {
-      const nome = String(service.cliente || service.cl || '').trim().toLowerCase();
-      return !demoNames.has(nome);
-    });
-    
-    if (services.length === 0) {
-      clienteHistoricoDraft = [];
-      updateClientCentralSummary();
-      contentEl.innerHTML = '<div style="text-align:center;color:var(--text3);font-size:12px">Nenhum serviço encontrado</div>';
-      return;
-    }
-    
+    const payload = await requestBackendJson(
+      `/api/customers/${encodeURIComponent(clienteEditando.id)}/addresses/${encodeURIComponent(addressId)}/service-history`
+    );
+    if (clientHistoryRequestId !== requestId) return;
+    const services = Array.isArray(payload?.services) ? payload.services : [];
     clienteHistoricoDraft = services;
+    clienteHistoricoTotal = Number(payload?.total_services) || services.length;
     renderClientHistoryTimeline();
     updateClientCentralSummary();
     
   } catch (error) {
+    if (clientHistoryRequestId !== requestId) return;
     console.error('Erro carregar histórico:', error);
+    clienteHistoricoDraft = [];
+    clienteHistoricoTotal = 0;
     contentEl.innerHTML = '<div style="text-align:center;color:var(--red);font-size:12px">Erro ao carregar histórico</div>';
   }
 }
@@ -16476,7 +16515,7 @@ function formatServiceAddressOption(address = {}) {
   return `${label}: ${endereco}`;
 }
 
-async function carregarEnderecosClienteServico(prefix = 'ns', customerId, currentAddress = '') {
+async function carregarEnderecosClienteServico(prefix = 'ns', customerId, currentAddress = '', currentAddressId = '') {
   const wrap = document.getElementById(`${prefix}-address-wrap`);
   const select = document.getElementById(`${prefix}-address-select`);
   const hint = document.getElementById(`${prefix}-address-hint`);
@@ -16488,11 +16527,12 @@ async function carregarEnderecosClienteServico(prefix = 'ns', customerId, curren
     if (!response.ok) throw new Error(`Erro ${response.status}`);
     const addresses = await response.json();
     servicoEnderecosCache[String(customerId)] = Array.isArray(addresses) ? addresses : [];
-    renderEnderecosClienteServico(prefix, customerId, currentAddress);
+    renderEnderecosClienteServico(prefix, customerId, currentAddress, currentAddressId);
   } catch (error) {
     servicoEnderecosCache[String(customerId)] = [];
     select.innerHTML = '<option value="">Unidades indisponiveis</option>';
     if (hint) hint.textContent = 'Nao foi possivel carregar as unidades. Tente novamente antes de salvar.';
+    loadServiceTechnicianRecommendation(prefix);
   }
 }
 
@@ -16506,7 +16546,7 @@ function isSchedulingAddressCompleteFrontend(address = {}) {
     && String(address.uf || '').trim().length === 2;
 }
 
-function renderEnderecosClienteServico(prefix = 'ns', customerId, currentAddress = '') {
+function renderEnderecosClienteServico(prefix = 'ns', customerId, currentAddress = '', currentAddressId = '') {
   const select = document.getElementById(`${prefix}-address-select`);
   const hint = document.getElementById(`${prefix}-address-hint`);
   const saveNew = document.getElementById(`${prefix}-save-address-unit`);
@@ -16515,7 +16555,8 @@ function renderEnderecosClienteServico(prefix = 'ns', customerId, currentAddress
   const addresses = allAddresses.filter(isSchedulingAddressCompleteFrontend);
   const currentKey = normalizeAddressText(currentAddress);
   const customer = (clientesData || []).find(item => String(item.id) === String(customerId));
-  const selected = addresses.find(item => normalizeAddressText(item.endereco_completo || item.endereco || buildClientAddress(item)) === currentKey)
+  const selected = addresses.find(item => String(item.id) === String(currentAddressId || ''))
+    || addresses.find(item => normalizeAddressText(item.endereco_completo || item.endereco || buildClientAddress(item)) === currentKey)
     || addresses.find(item => String(item.id) === String(customer?.scheduling_address_id || ''))
     || addresses.find(item => item.is_primary)
     || addresses[0];
@@ -16527,6 +16568,8 @@ function renderEnderecosClienteServico(prefix = 'ns', customerId, currentAddress
   if (selected?.id) {
     select.value = String(selected.id);
     selecionarEnderecoServico(prefix);
+  } else {
+    loadServiceTechnicianRecommendation(prefix);
   }
   if (hint) {
     hint.textContent = addresses.length
@@ -16552,6 +16595,93 @@ function selecionarEnderecoServico(prefix = 'ns') {
     if (saveNew) saveNew.checked = false;
   }
   if (prefix === 'ns') updateNewSvcGuideSummary();
+  loadServiceTechnicianRecommendation(prefix);
+}
+
+function bindServiceTechnicianRecommendation(prefix) {
+  document.querySelectorAll(`#${prefix}-tipos-container input[type="checkbox"]`).forEach(input => {
+    input.addEventListener('change', () => loadServiceTechnicianRecommendation(prefix));
+  });
+}
+
+async function loadServiceTechnicianRecommendation(prefix = 'ns') {
+  const panel = document.getElementById(`${prefix}-tech-suggestion`);
+  if (!panel) return;
+  const requestId = (serviceTechSuggestionRequests[prefix] || 0) + 1;
+  serviceTechSuggestionRequests[prefix] = requestId;
+
+  const customerId = document.getElementById(`${prefix}-client-select`)?.value || '';
+  const addressId = document.getElementById(`${prefix}-address-select`)?.value || '';
+  if (!customerId || !addressId) {
+    panel.textContent = 'Selecione cliente e unidade para consultar sugestões de técnico.';
+    return;
+  }
+
+  panel.textContent = 'Consultando histórico desta unidade...';
+  const selectedTypes = Array.from(
+    document.querySelectorAll(`#${prefix}-tipos-container input:checked`)
+  ).map(input => input.value).filter(Boolean);
+  const query = new URLSearchParams();
+  selectedTypes.forEach(type => query.append('tipo', type));
+
+  try {
+    const payload = await requestBackendJson(
+      `/api/customers/${encodeURIComponent(customerId)}/addresses/${encodeURIComponent(addressId)}/service-history?${query.toString()}`
+    );
+    if (serviceTechSuggestionRequests[prefix] !== requestId) return;
+    const suggestion = payload?.suggestion;
+    if (!suggestion?.technician_id) {
+      panel.textContent = 'Ainda não há histórico concluído e vinculado a esta unidade para sugerir um técnico.';
+      return;
+    }
+
+    const technicianInput = Array.from(
+      document.querySelectorAll(`#${prefix}-tecnicos-container input[type="checkbox"]`)
+    ).find(input => String(input.value) === String(suggestion.technician_id));
+    const alreadySelected = !!technicianInput?.checked;
+    const visitCount = Number(suggestion.total_service_count) || 0;
+    const recentCount = Number(suggestion.recent_service_count) || 0;
+    const evidence = suggestion.source === 'confirmed'
+      ? 'Finalizações registradas'
+      : 'Equipe atribuída; presença não confirmada';
+    const frequency = `${recentCount} atendimento(s) nos últimos 12 meses · ${visitCount} no total`;
+    const serviceTypeNote = selectedTypes.length
+      ? suggestion.same_service_type
+        ? 'Prioriza o mesmo tipo de serviço.'
+        : 'Sem histórico do mesmo tipo; considera outros serviços desta unidade.'
+      : 'Com base nos serviços concluídos desta unidade.';
+    const lastDate = suggestion.last_service_date
+      ? `Último atendimento: ${formatDateBr(suggestion.last_service_date)}.`
+      : '';
+    panel.innerHTML = `
+      <div><strong>Sugestão:</strong> ${sanitize(suggestion.technician_name)} · ${sanitize(evidence)}.</div>
+      <div>${sanitize(frequency)}.</div>
+      <div>${sanitize(serviceTypeNote)} ${sanitize(lastDate)}</div>
+      <button type="button" class="btn btn-ghost btn-sm" style="margin-top:6px" ${alreadySelected ? 'disabled' : ''}
+        onclick="applyServiceTechnicianSuggestion(${jsArg(prefix)},${jsArg(suggestion.technician_id)})">
+        ${alreadySelected ? 'Já selecionado' : 'Adicionar sugestão'}
+      </button>
+    `;
+  } catch (error) {
+    if (serviceTechSuggestionRequests[prefix] !== requestId) return;
+    console.error('Erro ao consultar sugestão de técnico:', error);
+    panel.textContent = 'Não foi possível consultar a sugestão. Verifique a conexão e tente novamente.';
+  }
+}
+
+function applyServiceTechnicianSuggestion(prefix, technicianId) {
+  const input = Array.from(
+    document.querySelectorAll(`#${prefix}-tecnicos-container input[type="checkbox"]`)
+  ).find(item => String(item.value) === String(technicianId));
+  if (!input) {
+    toast('O técnico sugerido não está disponível na lista atual.', 'err');
+    return;
+  }
+  if (input.checked) return;
+  input.checked = true;
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+  if (prefix === 'ns') updateNewSvcGuideSummary();
+  loadServiceTechnicianRecommendation(prefix);
 }
 
 function onServicoClienteManualInput(prefix = 'ns') {
@@ -16570,6 +16700,7 @@ function onServicoClienteManualInput(prefix = 'ns') {
   if (enderecoInput) enderecoInput.dataset.clientId = '';
   const addressWrap = document.getElementById(`${prefix}-address-wrap`);
   if (addressWrap) addressWrap.style.display = 'none';
+  loadServiceTechnicianRecommendation(prefix);
   if (hint) {
     hint.textContent = 'Nome sem vínculo. Selecione um cadastro ou use “Cadastrar cliente completo”.';
     hint.style.color = 'var(--orange)';
@@ -16577,7 +16708,7 @@ function onServicoClienteManualInput(prefix = 'ns') {
   if (prefix === 'ns') updateNewSvcGuideSummary();
 }
 
-function initServicoClienteSelect(prefix = 'ns', selectedClientId = '', currentName = '') {
+function initServicoClienteSelect(prefix = 'ns', selectedClientId = '', currentName = '', currentAddressId = '') {
   renderServicoClientesSelect(prefix, selectedClientId);
   const resolvedClientId = String(selectedClientId || '');
   const select = document.getElementById(`${prefix}-client-select`);
@@ -16589,7 +16720,7 @@ function initServicoClienteSelect(prefix = 'ns', selectedClientId = '', currentN
   if (nomeInput) nomeInput.dataset.clientId = resolvedClientId;
   if (enderecoInput) enderecoInput.dataset.clientId = resolvedClientId;
   if (resolvedClientId) {
-    carregarEnderecosClienteServico(prefix, resolvedClientId, enderecoInput?.value || '');
+    carregarEnderecosClienteServico(prefix, resolvedClientId, enderecoInput?.value || '', currentAddressId);
   }
 }
 
@@ -17649,6 +17780,7 @@ function openNewSvc(initialData = {}){
     clientId: source.clientId || source.cliente_id || '',
     cliente: source.cliente || source.cl || '',
     endereco: source.endereco || '',
+    customerAddressId: source.customer_address_id || '',
     focarData: !!source.focarData
   };
   const modal = document.getElementById('modal');
@@ -17761,6 +17893,7 @@ function openNewSvc(initialData = {}){
               <div class="svc-edit-field">
                 <label class="svc-edit-label">Técnicos</label>
                 <div id="ns-tecnicos-container" class="tecnicos-container svc-edit-checklist"></div>
+                <div id="ns-tech-suggestion" class="svc-edit-help" aria-live="polite">Selecione uma unidade para consultar sugestões de técnico.</div>
               </div>
               <div class="svc-edit-field">
                 <label class="svc-edit-label">Veículo</label>
@@ -17801,6 +17934,7 @@ function openNewSvc(initialData = {}){
   renderTecnicos(draftTechnicians, 'ns-tecnicos-container');
   carregarTecnicos().then(() => {
     renderTecnicos(draftTechnicians, 'ns-tecnicos-container');
+    loadServiceTechnicianRecommendation('ns');
     suggestNewSvcVehicle();
     updateNewSvcGuideSummary();
   });
@@ -17812,7 +17946,8 @@ function openNewSvc(initialData = {}){
   });
   renderTiposCheckbox(draftTypes, 'ns-tipos-container');
   bindTiposPreview('ns-tipos-preview', 'ns-tipos-container');
-  initServicoClienteSelect('ns', defaults.clientId, defaults.cliente);
+  bindServiceTechnicianRecommendation('ns');
+  initServicoClienteSelect('ns', defaults.clientId, defaults.cliente, defaults.customerAddressId);
   const fieldValues = {
     'ns-hr': source.horario || source.hr || '',
     'ns-os': source.os || source.OS || '',
