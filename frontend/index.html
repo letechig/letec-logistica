@@ -18153,7 +18153,7 @@ function mountProtectedApp(){
   const template = document.getElementById('protected-app-template');
   const authModal = document.getElementById('auth-modal');
   if(!template?.content || !authModal) return false;
-  document.body.insertBefore(template.content.cloneNode(true), authModal.parentElement || authModal);
+  authModal.parentNode.insertBefore(template.content.cloneNode(true), authModal);
   const user = appAuthOfflineProof?.user || loadAppAuthSession()?.user || null;
   document.body.dataset.appRole = String(user?.role || '');
   updateAuthUI(user, { offline: appAuthOfflineMode });
