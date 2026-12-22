@@ -22,7 +22,8 @@ function makeState() {
       { id: 'man-1', veiculo_id: 'veh-1', tipo_manutencao: 'troca_oleo', proxima_quilometragem: 9800, status: 'programada' }
     ],
     veiculo_historico: [],
-    veiculo_alerta_envios: []
+    veiculo_alerta_envios: [],
+    app_users: [{ id: 1, auth_user_id: 'admin-1', email: 'admin@test.local', role: 'admin', active: true }]
   };
 }
 
@@ -75,6 +76,12 @@ function makeBuilder(state, table, options = {}) {
 
 function makeDb(state) {
   return {
+    auth: {
+      async getUser(token) {
+        if (token === 'test-admin-jwt') return { data: { user: { id: 'admin-1', email: 'admin@test.local' } }, error: null };
+        return { data: { user: null }, error: { message: 'invalid token' } };
+      }
+    },
     from(table) {
       assert.ok(state[table], `unexpected table ${table}`);
       return makeBuilder(state, table);
@@ -279,7 +286,10 @@ test('rotas de estoque criam produto e movimentacao pelo backend', async () => {
     assert.equal(state.inventory_products.length, 1);
     assert.equal(state.inventory_movements.length, 2);
 
-    const deleteResponse = await fetch(`${baseUrl}/api/inventory/products/${product.id}`, { method: 'DELETE' });
+    const deleteResponse = await fetch(`${baseUrl}/api/inventory/products/${product.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: 'Bearer test-admin-jwt' }
+    });
     assert.equal(deleteResponse.status, 200);
     assert.equal(state.inventory_products.length, 0);
     assert.equal(state.inventory_movements.length, 2);

@@ -98,16 +98,16 @@ test('API operacional nega leitura anonima e aceita admin ativo', async () => {
   });
 });
 
-test('lista publica do login tecnico nao vaza telefone nem hash do PIN', async () => {
+test('lista de tecnicos nao e publica e exige sessao interna', async () => {
   await withServer(async baseUrl => {
     const response = await fetch(`${baseUrl}/api/technicians?active=true`);
-    assert.equal(response.status, 200);
-    const [technician] = await response.json();
-    assert.deepEqual(technician, {
-      id: 'tech-1',
-      nome: 'Tecnico Teste',
-      portal_login_enabled: true
+    assert.equal(response.status, 401);
+
+    const authorized = await fetch(`${baseUrl}/api/technicians?active=true`, {
+      headers: { Authorization: 'Bearer valid-admin-token' }
     });
+    assert.equal(authorized.status, 200);
+    assert.match(JSON.stringify(await authorized.json()), /Tecnico Teste/);
   });
 });
 
