@@ -2675,7 +2675,10 @@ async function enrichServicesWithCustomerLocations(db, rows = []) {
     const explicitAddress = service.customer_address_id ? addressById.get(String(service.customer_address_id)) : null;
     const primaryAddress = customerId ? choosePrimaryAddress(addressesByCustomerId.get(String(customerId)) || []) : null;
     const customerPhone = schedulingPhone(customer || {}, contactsByCustomerId.get(String(customerId || '')) || [])
-      || normalizeBrazilWhatsAppNumber(service.contato_cliente || service.telefone_cliente || service.telefone || service.whatsapp || '');
+      || [service.contato_cliente, service.telefone_cliente, service.telefone, service.whatsapp]
+        .map(normalizeBrazilWhatsAppNumber)
+        .find(Boolean)
+      || '';
     const address = explicitAddress || primaryAddress || null;
     const addressCoords = validCoordinatePair(address?.latitude, address?.longitude);
     const customerCoords = validCoordinatePair(customer?.latitude, customer?.longitude);

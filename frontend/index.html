@@ -3558,10 +3558,10 @@ async function carregarVeiculos(){
     }
   }
 
-  // Compatibilidade com chamadas legadas: toda requisicao para a API Letec
-  // recebe a sessao ativa, inclusive as rotinas que ainda usam fetch direto.
+  // No modo de contingencia, nenhuma chamada de escrita sai do navegador.
+  // Chamadas legadas tambem recebem a sessao ativa da API.
   const nativeBrowserFetch = window.fetch.bind(window);
-  window.fetch = async function authenticatedBackendFetch(input, options = {}) {
+  window.fetch = async function guardedAuthenticatedBackendFetch(input, options = {}) {
     const rawUrl = typeof input === 'string' || input instanceof URL ? String(input) : String(input?.url || '');
     let isBackendApi = false;
     try {
@@ -3577,7 +3577,6 @@ async function carregarVeiculos(){
       error.code = 'offline_read_only';
       throw error;
     }
-
     const headers = new Headers(options.headers || (input instanceof Request ? input.headers : undefined));
     if (!headers.has('Authorization')) {
       const authHeaders = await getBackendAuthHeaders();
@@ -18211,7 +18210,6 @@ function currentAppRole(){
 function canDeleteRecords(){
   return currentAppRole() === 'admin';
 }
-
 function updateAuthUI(user, options = {}){
   const info = document.getElementById('auth-user-info');
   const btnLogout = document.getElementById('auth-logout-btn');
