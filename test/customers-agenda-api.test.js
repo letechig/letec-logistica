@@ -549,14 +549,14 @@ test('GET e PUT /api/customers/:id/contacts salvam multiplos contatos', async ()
 test('DELETE /api/technicians/:id remove tecnico freelancer', async () => {
   await withServer(async (baseUrl, state) => {
     state.technicians.push({ id: 'free-1', nome: 'Freelancer', ativo: false });
-    const response = await fetch(`${baseUrl}/api/technicians/free-1`, { method: 'DELETE' });
+    const response = await fetch(`${baseUrl}/api/technicians/free-1`, { method: 'DELETE', headers: await adminHeaders(baseUrl) });
     const payload = await response.json();
     assert.equal(response.status, 200);
     assert.equal(payload.ok, true);
     assert.equal(payload.technician.id, 'free-1');
     assert.equal(state.technicians.some(item => item.id === 'free-1'), false);
 
-    const missing = await fetch(`${baseUrl}/api/technicians/free-1`, { method: 'DELETE' });
+    const missing = await fetch(`${baseUrl}/api/technicians/free-1`, { method: 'DELETE', headers: await adminHeaders(baseUrl) });
     assert.equal(missing.status, 404);
   });
 });
@@ -983,7 +983,7 @@ test('PUT /api/services/:id falha explicitamente sem customer_address_id no sche
 
 test('DELETE /api/services/:id exclui serviço e retorna registro removido', async () => {
   await withServer(async (baseUrl, state) => {
-    const response = await fetch(`${baseUrl}/api/services/10`, { method: 'DELETE' });
+    const response = await fetch(`${baseUrl}/api/services/10`, { method: 'DELETE', headers: await adminHeaders(baseUrl) });
     assert.equal(response.status, 200);
     const payload = await response.json();
     assert.equal(payload.ok, true);
@@ -1145,7 +1145,7 @@ test('POST /api/checklists/photos/signed-url exige autenticacao', async () => {
 
 test('DELETE /api/checklists/:id remove checklist', async () => {
   await withServer(async (baseUrl, state) => {
-    const response = await fetch(`${baseUrl}/api/checklists/50`, { method: 'DELETE' });
+    const response = await fetch(`${baseUrl}/api/checklists/50`, { method: 'DELETE', headers: await adminHeaders(baseUrl) });
     assert.equal(response.status, 200);
     const payload = await response.json();
     assert.equal(payload.ok, true);

@@ -552,6 +552,7 @@ ALTER TABLE technician_events ADD COLUMN IF NOT EXISTS whatsapp_escalado_em TIME
 ALTER TABLE technician_events ADD COLUMN IF NOT EXISTS whatsapp_escalado_para TEXT;
 ALTER TABLE technician_events ADD COLUMN IF NOT EXISTS whatsapp_escalado_status TEXT DEFAULT 'nao_enviado';
 ALTER TABLE technician_events ADD COLUMN IF NOT EXISTS whatsapp_escalado_erro TEXT;
+ALTER TABLE technician_events ADD COLUMN IF NOT EXISTS technician_id UUID REFERENCES technicians(id) ON DELETE SET NULL;
 ALTER TABLE technician_messages ADD COLUMN IF NOT EXISTS prioridade TEXT DEFAULT 'normal';
 ALTER TABLE technician_messages ADD COLUMN IF NOT EXISTS lido BOOLEAN DEFAULT false;
 ALTER TABLE technician_messages ADD COLUMN IF NOT EXISTS lido_em TIMESTAMP WITH TIME ZONE;
@@ -564,8 +565,83 @@ CREATE INDEX IF NOT EXISTS idx_technician_events_status ON technician_events(sta
 CREATE INDEX IF NOT EXISTS idx_technician_events_status_prioridade ON technician_events(status, prioridade);
 CREATE INDEX IF NOT EXISTS idx_technician_events_escalation_ready ON technician_events(status, prioridade, created_at);
 CREATE INDEX IF NOT EXISTS idx_technician_events_whatsapp_escalado_status ON technician_events(whatsapp_escalado_status);
+CREATE INDEX IF NOT EXISTS idx_technician_events_technician_id_date ON technician_events(technician_id, date);
 CREATE INDEX IF NOT EXISTS idx_technician_messages_date ON technician_messages(date);
 CREATE INDEX IF NOT EXISTS idx_technician_messages_lido ON technician_messages(lido);
+
+-- ─── Premiação por desempenho técnico ────────────────────────────────
+CREATE TABLE IF NOT EXISTS technician_performance_cycles (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  period DATE NOT NULL UNIQUE,
+  mode TEXT NOT NULL DEFAULT 'pilot' CHECK (mode IN ('pilot', 'official')),
+  status TEXT NOT NULL DEFAULT 'rascunho' CHECK (status IN ('rascunho', 'em_revisao', 'aprovado', 'rejeitado', 'reaberto')),
+  formula JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_by_id TEXT,
+  created_by_name TEXT,
+  submitted_at TIMESTAMP WITH TIME ZONE,
+  submitted_by_id TEXT,
+  submitted_by_name TEXT,
+  approved_at TIMESTAMP WITH TIME ZONE,
+  approved_by_id TEXT,
+  approved_by_name TEXT,
+  rejection_reason TEXT,
+  reopened_at TIMESTAMP WITH TIME ZONE,
+  reopened_by_id TEXT,
+  reopened_by_name TEXT,
+  reopen_reason TEXT,
+  created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+  updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS technician_performance_results (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  cycle_id UUID NOT NULL REFERENCES technician_performance_cycles(id) ON DELETE CASCADE,
+  technician_id UUID NOT NULL REFERENCES technicians(id) ON DELETE RESTRICT,
+  technician_name TEXT NOT NULL,
+  eligible_service_count INTEGER NOT NULL DEFAULT 0,
+  eligible_credit NUMERIC(12,4) NOT NULL DEFAULT 0,
+  completed_credit NUMERIC(12,4) NOT NULL DEFAULT 0,
+  on_time_credit NUMERIC(12,4) NOT NULL DEFAULT 0,
+  recorded_credit NUMERIC(12,4) NOT NULL DEFAULT 0,
+  execution_score NUMERIC(6,2) NOT NULL DEFAULT 0,
+  punctuality_score NUMERIC(6,2) NOT NULL DEFAULT 0,
+  records_score NUMERIC(6,2) NOT NULL DEFAULT 0,
+  quality_score NUMERIC(5,2),
+  quality_comment TEXT,
+  evaluated_by_id TEXT,
+  evaluated_by_name TEXT,
+  evaluated_at TIMESTAMP WITH TIME ZONE,
+  automatic_score NUMERIC(6,2) NOT NULL DEFAULT 0,
+  final_score NUMERIC(6,2) NOT NULL DEFAULT 0,
+  has_open_serious_issue BOOLEAN NOT NULL DEFAULT false,
+  eligible BOOLEAN NOT NULL DEFAULT false,
+  ineligible_reasons JSONB NOT NULL DEFAULT '[]'::jsonb,
+  formula_version TEXT NOT NULL DEFAULT 'v1',
+  metrics JSONB NOT NULL DEFAULT '{}'::jsonb,
+  evidence JSONB NOT NULL DEFAULT '[]'::jsonb,
+  created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+  updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now(),
+  UNIQUE(cycle_id, technician_id),
+  CHECK (quality_score IS NULL OR (quality_score >= 0 AND quality_score <= 15))
+);
+
+CREATE TABLE IF NOT EXISTS technician_performance_audits (
+  id BIGSERIAL PRIMARY KEY,
+  cycle_id UUID NOT NULL REFERENCES technician_performance_cycles(id) ON DELETE CASCADE,
+  result_id UUID REFERENCES technician_performance_results(id) ON DELETE SET NULL,
+  action TEXT NOT NULL,
+  reason TEXT,
+  actor_id TEXT,
+  actor_name TEXT,
+  before_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  after_data JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_technician_performance_cycles_status_period ON technician_performance_cycles(status, period DESC);
+CREATE INDEX IF NOT EXISTS idx_technician_performance_results_cycle_score ON technician_performance_results(cycle_id, final_score DESC);
+CREATE INDEX IF NOT EXISTS idx_technician_performance_results_technician ON technician_performance_results(technician_id, cycle_id);
+CREATE INDEX IF NOT EXISTS idx_technician_performance_audits_cycle_created ON technician_performance_audits(cycle_id, created_at DESC);
 
 CREATE OR REPLACE FUNCTION normalize_technician_event_operational_fields()
 RETURNS trigger AS $$
@@ -968,3 +1044,90 @@ CREATE INDEX IF NOT EXISTS idx_veiculo_documentos_vencimento ON veiculo_document
 CREATE INDEX IF NOT EXISTS idx_veiculo_manutencoes_veiculo ON veiculo_manutencoes(veiculo_id);
 CREATE INDEX IF NOT EXISTS idx_veiculo_manutencoes_proxima_data ON veiculo_manutencoes(proxima_data);
 CREATE INDEX IF NOT EXISTS idx_veiculo_historico_veiculo ON veiculo_historico(veiculo_id);
+
+-- Seguranca da Data API: o LetecLog acessa tabelas somente pelo backend.
+-- Mantenha este bloco no fim do setup para que tabelas novas nao nascam publicas.
+DROP EVENT TRIGGER IF EXISTS ensure_public_tables_rls;
+DROP EVENT TRIGGER IF EXISTS leteclog_ensure_public_tables_rls;
+
+DO $$
+DECLARE
+  target RECORD;
+BEGIN
+  FOR target IN
+    SELECT schemaname, tablename
+    FROM pg_tables
+    WHERE schemaname = 'public'
+      AND tablename <> 'spatial_ref_sys'
+  LOOP
+    EXECUTE format('ALTER TABLE %I.%I ENABLE ROW LEVEL SECURITY', target.schemaname, target.tablename);
+    EXECUTE format('REVOKE ALL PRIVILEGES ON TABLE %I.%I FROM anon, authenticated', target.schemaname, target.tablename);
+    EXECUTE format('GRANT ALL PRIVILEGES ON TABLE %I.%I TO service_role', target.schemaname, target.tablename);
+  END LOOP;
+END $$;
+
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO service_role;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  REVOKE ALL PRIVILEGES ON TABLES FROM anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT ALL PRIVILEGES ON TABLES TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  REVOKE ALL PRIVILEGES ON SEQUENCES FROM anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT ALL PRIVILEGES ON SEQUENCES TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, anon, authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT EXECUTE ON FUNCTIONS TO service_role;
+
+CREATE OR REPLACE FUNCTION public.leteclog_rls_auto_enable()
+RETURNS EVENT_TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog
+AS $$
+DECLARE
+  command RECORD;
+BEGIN
+  FOR command IN
+    SELECT
+      namespace.nspname AS schema_name,
+      relation.relname AS table_name
+    FROM pg_event_trigger_ddl_commands() AS ddl
+    JOIN pg_class AS relation
+      ON relation.oid = ddl.objid
+    JOIN pg_namespace AS namespace
+      ON namespace.oid = relation.relnamespace
+    WHERE ddl.command_tag IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO')
+      AND ddl.object_type IN ('table', 'partitioned table')
+      AND namespace.nspname = 'public'
+      AND relation.relname <> 'spatial_ref_sys'
+      AND NOT ddl.in_extension
+  LOOP
+    EXECUTE format(
+      'ALTER TABLE IF EXISTS %I.%I ENABLE ROW LEVEL SECURITY',
+      command.schema_name,
+      command.table_name
+    );
+    EXECUTE format(
+      'REVOKE ALL PRIVILEGES ON TABLE %I.%I FROM anon, authenticated',
+      command.schema_name,
+      command.table_name
+    );
+    EXECUTE format(
+      'GRANT ALL PRIVILEGES ON TABLE %I.%I TO service_role',
+      command.schema_name,
+      command.table_name
+    );
+  END LOOP;
+END;
+$$;
+
+CREATE EVENT TRIGGER leteclog_ensure_public_tables_rls
+  ON ddl_command_end
+  WHEN TAG IN ('CREATE TABLE', 'CREATE TABLE AS', 'SELECT INTO')
+  EXECUTE FUNCTION public.leteclog_rls_auto_enable();
+
+REVOKE ALL ON FUNCTION public.leteclog_rls_auto_enable() FROM PUBLIC, anon, authenticated;

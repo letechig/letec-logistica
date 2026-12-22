@@ -1450,6 +1450,8 @@ td.bold { color: var(--text); font-weight: 600; }
 
 /* ─── MODAL ───────────────────────────────────── */
 .modal-bg { display:none; position:fixed; inset:0; background:rgba(0,0,0,.75); z-index:200; align-items:center; justify-content:center; }
+body:not([data-app-role="admin"]) button[onclick^="excluir"],
+body:not([data-app-role="admin"]) button[onclick^="delete"] { display:none !important; }
 .modal-bg.open { display:flex; }
 .modal { background:var(--card); border:1px solid var(--border2); border-radius:var(--radius-lg); padding:24px; width:90%; max-width:560px; max-height:90vh; overflow-y:auto; box-shadow:var(--shadow-lg); }
 .modal-title { font-family:var(--display); font-size:18px; font-weight:800; margin-bottom:18px; letter-spacing:-0.3px; }
@@ -3365,12 +3367,10 @@ gap: 6px;
 
   window.testarSupabase = async function() {
     try {
-      // Fix: tabela correta é 'services', não 'check_lists'
-      const { data, error } = await supabaseClient.from('services').select('*').limit(1);
-      if (error) throw error;
-      console.log('✅ Supabase conectado! Dados de teste:', data);
+      const data = await requestBackendJson('/api/diagnostics/operational', { cache: 'no-store' });
+      console.log('✅ Backend seguro conectado:', data);
     } catch (e) {
-      console.error('❌ Erro no Supabase:', e.message);
+      console.error('❌ Erro na conexão segura com o backend:', e.message);
     }
   };
 
@@ -3558,9 +3558,10 @@ async function carregarVeiculos(){
     }
   }
 
-  // No modo de contingencia, nenhuma chamada de escrita pode sair do navegador.
+  // No modo de contingencia, nenhuma chamada de escrita sai do navegador.
+  // Chamadas legadas tambem recebem a sessao ativa da API.
   const nativeBrowserFetch = window.fetch.bind(window);
-  window.fetch = async function guardedBackendFetch(input, options = {}) {
+  window.fetch = async function guardedAuthenticatedBackendFetch(input, options = {}) {
     const rawUrl = typeof input === 'string' || input instanceof URL ? String(input) : String(input?.url || '');
     let isBackendApi = false;
     try {
@@ -3576,7 +3577,14 @@ async function carregarVeiculos(){
       error.code = 'offline_read_only';
       throw error;
     }
-    return nativeBrowserFetch(input, options);
+    const headers = new Headers(options.headers || (input instanceof Request ? input.headers : undefined));
+    if (!headers.has('Authorization')) {
+      const authHeaders = await getBackendAuthHeaders();
+      Object.entries(authHeaders).forEach(([key, value]) => {
+        if (value) headers.set(key, value);
+      });
+    }
+    return nativeBrowserFetch(input, { ...options, headers });
   };
 
   async function requestBackendJson(path, options = {}) {
@@ -3777,6 +3785,9 @@ async function carregarVeiculos(){
 </script>
 </head>
 <body>
+
+<template id="protected-app-template">
+<div id="protected-app-root">
 
 <!-- ═══ SIDEBAR ═══════════════════════════════ -->
 <!-- ═══ SIDEBAR OVERLAY (mobile) ═══════════════ -->
@@ -5598,10 +5609,21 @@ async function carregarVeiculos(){
 </div>
 
 <!-- MODAL LOGIN -->
-<div class="modal-bg" id="auth-modal">
+</div>
+</template>
+
+<div id="auth-startup" role="status" aria-live="polite" style="position:fixed;inset:0;z-index:999;background:#f3f6fb;display:flex;align-items:center;justify-content:center;padding:20px;color:#172033;font:600 15px system-ui,sans-serif">
+  <div style="background:#fff;border:1px solid #d9e2ef;border-radius:16px;padding:24px 28px;box-shadow:0 16px 50px rgba(15,23,42,.12)">Validando acesso…</div>
+</div>
+
+<!-- MODAL LOGIN -->
+<div class="modal-bg" id="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-modal-title" tabindex="-1">
   <div class="modal" style="max-width:420px" onclick="event.stopPropagation()">
     <div style="padding:18px 20px 0">
-      <div class="modal-title" style="margin-bottom:8px">Acesso Interno</div>
+      <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+        <img src="assets/logo-letec.png" alt="LetecLog" style="width:38px;height:38px;object-fit:contain" onerror="this.style.display='none'">
+        <div class="modal-title" id="auth-modal-title" style="margin:0">Acesso Interno</div>
+      </div>
       <div style="font-size:12px;color:var(--text3);margin-bottom:14px">Entre com seu email e senha para acessar o sistema.</div>
     </div>
     <form id="auth-form" style="padding:0 20px 20px;display:flex;flex-direction:column;gap:10px">
@@ -5611,11 +5633,14 @@ async function carregarVeiculos(){
       </div>
       <div class="field">
         <label>Senha</label>
-        <input type="password" id="auth-password" autocomplete="current-password" required placeholder="Digite sua senha">
+        <div style="display:flex;gap:8px;align-items:center">
+          <input type="password" id="auth-password" autocomplete="current-password" required placeholder="Digite sua senha" style="flex:1;min-width:0">
+          <button class="btn btn-ghost btn-sm" type="button" id="auth-password-toggle" aria-label="Mostrar senha" onclick="toggleAuthPassword()">Mostrar</button>
+        </div>
       </div>
       <button class="btn btn-primary" id="auth-login-btn" type="submit">Entrar</button>
       <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
-        <button class="btn btn-ghost btn-sm" type="button" onclick="requestMagicLink()">Enviar link mágico</button>
+        <button class="btn btn-ghost btn-sm" id="auth-magic-link-btn" type="button" style="display:none" onclick="requestMagicLink()">Enviar link mágico</button>
         <button class="btn btn-ghost btn-sm" type="button" onclick="requestPasswordRecovery()">Esqueci minha senha</button>
       </div>
       <a href="portal-tecnico.html" style="font-size:12px;text-align:center;color:var(--text3)">Sou técnico — acessar Portal Técnico</a>
@@ -8400,6 +8425,7 @@ const CURRENT_PAGE_PREF_KEY = 'letec_current_page';
 const FIELD_OPS_SOUND_PREF_KEY = 'letec_field_ops_sound_enabled';
 const FIELD_OPS_ALERTED_IDS_KEY = 'letec_field_ops_alerted_ids';
 const FIELD_OPS_POLL_INTERVAL_MS = 15000;
+const SERVICES_POLL_INTERVAL_MS = 30000;
 const FIELD_OPS_WHATSAPP_ESCALATION_MIN = 3;
 let fieldOpsSoundEnabled = (() => {
   try { return localStorage.getItem(FIELD_OPS_SOUND_PREF_KEY) === '1'; }
@@ -8414,6 +8440,7 @@ let fieldOpsAlertedEventIds = (() => {
 })();
 let fieldOpsAudioContext = null;
 let fieldOpsPollingInFlight = false;
+let servicesPollingInFlight = false;
 let fieldOpsAudioAwaitingGesture = false;
 let inventoryProducts = [];
 let inventoryMovements = [];
@@ -10739,7 +10766,8 @@ function openEditSvc(id) {
 
       <footer class="svc-edit-footer">
         <button class="svc-edit-btn secondary" onclick="closeModal()">Cancelar</button>
-        <button class="svc-edit-btn danger-outline" onclick="delRecord()">Excluir</button>
+        ${canDeleteRecords() ? `<button class="svc-edit-btn secondary" onclick="showServiceAudit(${jsArg(s.id)})">Histórico</button>` : ''}
+        ${canDeleteRecords() ? '<button class="svc-edit-btn danger-outline" onclick="delRecord()">Excluir</button>' : ''}
         ${!['executado','cancelado','reagendado'].includes(stKey) ? `
           ${String(s.exec_status||'').toLowerCase()==='problema' ? `<button class="svc-edit-btn secondary" onclick="closeModal();transitionServiceOperational(${jsArg(s.id)},'resolve_problem_complete')">Concluir com ressalva</button>` : `<button class="svc-edit-btn secondary" onclick="closeModal();transitionServiceOperational(${jsArg(s.id)},'complete_manual')">Concluir manualmente</button>`}
           <button class="svc-edit-btn secondary" onclick="closeModal();transitionServiceOperational(${jsArg(s.id)},'reschedule')">Reagendar</button>
@@ -10750,7 +10778,7 @@ function openEditSvc(id) {
       </footer>
     </div>
   `;
-  document.getElementById('modal-del').style.display = 'inline-flex';
+  document.getElementById('modal-del').style.display = canDeleteRecords() ? 'inline-flex' : 'none';
   currentDelId = {type:'svc', id};
   modal.classList.add('open');
   renderTecnicos(tecnicosSelecionados, 'ed-tecnicos-container');
@@ -12702,7 +12730,7 @@ function fleetFilteredVehicles() {
   const status = String(fleetFilters.status || '');
   const alertMode = String(fleetFilters.alert || '');
   return (fleetVehicles || []).filter(vehicle => {
-    const text = [vehicle.nome, vehicle.placa, vehicle.marca, vehicle.modelo].join(' ').toLowerCase();
+    const text = [vehicle.nome, vehicle.placa, vehicle.renavam, vehicle.marca, vehicle.modelo].join(' ').toLowerCase();
     const vehicleStatus = String(vehicle.status || (vehicle.ativo === false ? 'inativo' : 'ativo'));
     const hasAlert = fleetVehicleAlerts(vehicle.id).length > 0;
     if (search && !text.includes(search)) return false;
@@ -12827,7 +12855,7 @@ function renderFrotaV1() {
         </div>
       </div>
       <div class="filter-bar ui-filter-panel fleet-filter-panel">
-        <input class="finput" placeholder="Buscar por placa, nome, marca ou modelo..." value="${escapeHtmlAttr(fleetFilters.search || '')}" oninput="setFleetFilter('search', this.value)">
+        <input class="finput" placeholder="Buscar por placa, RENAVAM, nome, marca ou modelo..." value="${escapeHtmlAttr(fleetFilters.search || '')}" oninput="setFleetFilter('search', this.value)">
         <select class="fsel" onchange="setFleetFilter('status', this.value)">
           <option value="" ${!fleetFilters.status ? 'selected' : ''}>Todos status</option>
           <option value="ativo" ${fleetFilters.status === 'ativo' ? 'selected' : ''}>Ativo</option>
@@ -12841,12 +12869,13 @@ function renderFrotaV1() {
         </select>
       </div>
       <div class="tbl-wrap ui-table-card"><table>
-        <thead><tr><th>Placa</th><th>Veículo</th><th>Técnico</th><th>KM atual</th><th>Status</th><th>Rodízio</th><th>Próximo alerta</th><th>Ações</th></tr></thead>
+        <thead><tr><th>Placa</th><th>RENAVAM</th><th>Veículo</th><th>Técnico</th><th>KM atual</th><th>Status</th><th>Rodízio</th><th>Próximo alerta</th><th>Ações</th></tr></thead>
         <tbody>${filteredVehicles.length ? filteredVehicles.map(v => {
           const alert = fleetVehicleAlert(v.id);
           const rodizioAtual = rodizioAssessment(v.nome, saoPauloNowParts().date, '', { useCurrentTime:true });
           return `<tr>
             <td class="mono">${sanitize(v.placa || '—')}</td>
+            <td class="mono">${sanitize(v.renavam || '—')}</td>
             <td class="fleet-vehicle-name"><strong>${sanitize(v.nome || [v.marca, v.modelo].filter(Boolean).join(' ') || '—')}</strong><span>${sanitize([v.marca, v.modelo, v.ano].filter(Boolean).join(' · ') || 'Dados gerais pendentes')}</span></td>
             <td>${sanitize((window._tecnicos || []).find(t => String(t.id) === String(v.tecnico_responsavel_id))?.nome || '—')}</td>
             <td class="mono">${Number(v.quilometragem_atual || 0).toLocaleString('pt-BR')}</td>
@@ -12858,7 +12887,7 @@ function renderFrotaV1() {
               <button class="btn btn-ghost btn-xs" onclick="abrirCadastroVeiculoFrota(${jsArg(v.id)})">Editar</button>
             </div></td>
           </tr>`;
-        }).join('') : '<tr><td colspan="8"><div class="ui-empty-state"><div class="ui-empty-title">Nenhum veículo encontrado</div><div>Ajuste os filtros ou cadastre um novo veículo.</div></div></td></tr>'}</tbody>
+        }).join('') : '<tr><td colspan="9"><div class="ui-empty-state"><div class="ui-empty-title">Nenhum veículo encontrado</div><div>Ajuste os filtros ou cadastre um novo veículo.</div></div></td></tr>'}</tbody>
       </table></div>
     </div>`;
 
@@ -12886,7 +12915,7 @@ function renderDetalheVeiculo(v) {
       <div class="fleet-detail-hero">
         <div>
           <div class="fleet-detail-title">${sanitize(v.nome || 'Veículo')} ${v.placa ? `<span class="mono">· ${sanitize(v.placa)}</span>` : ''}</div>
-          <div class="fleet-detail-meta">${sanitize([v.marca, v.modelo, v.ano].filter(Boolean).join(' · ') || 'Dados gerais pendentes')} · KM ${Number(v.quilometragem_atual || 0).toLocaleString('pt-BR')}</div>
+          <div class="fleet-detail-meta">${sanitize([v.marca, v.modelo, v.ano].filter(Boolean).join(' · ') || 'Dados gerais pendentes')} · RENAVAM ${sanitize(v.renavam || '—')} · KM ${Number(v.quilometragem_atual || 0).toLocaleString('pt-BR')}</div>
         </div>
         <div class="fleet-actions">
           <button class="btn btn-ghost btn-sm" onclick="abrirCadastroVeiculoFrota(${jsArg(v.id)})">Editar veículo</button>
@@ -13480,6 +13509,96 @@ function renderFrota(){
 // INDICADORES OPERACIONAIS
 // ════════════════════════════════════════════════
 let opsIndicadoresTab = 'tecnicos';
+let technicianPerformanceState = { period:'', loading:false, payload:null, error:'' };
+
+function performanceDefaultPeriod() {
+  const input = document.getElementById('performance-period');
+  if (input?.value) return input.value;
+  const month = MS_MAP_NUM[mesFilter];
+  const year = getAnoInfo().year || String(new Date().getFullYear());
+  return month ? `${year}-${month}` : new Date().toISOString().slice(0, 7);
+}
+
+function performanceCycleStatusLabel(status) {
+  return ({ rascunho:'Rascunho', em_revisao:'Em revisão', aprovado:'Aprovado', rejeitado:'Rejeitado', reaberto:'Reaberto' })[status] || status || '—';
+}
+
+function performanceNumber(value) {
+  return Number(value || 0).toLocaleString('pt-BR', { minimumFractionDigits:0, maximumFractionDigits:2 });
+}
+
+async function opsLoadPerformance(options = {}) {
+  const period = options.period || performanceDefaultPeriod();
+  technicianPerformanceState = { ...technicianPerformanceState, period, loading:true, error:'' };
+  renderEquipes();
+  try {
+    const path = options.refresh
+      ? `/api/technician-performance/cycles/${encodeURIComponent(period)}/refresh`
+      : `/api/technician-performance?period=${encodeURIComponent(period)}`;
+    const payload = await requestBackendJson(path, options.refresh ? { method:'POST', body:JSON.stringify({}) } : {});
+    technicianPerformanceState = { period, loading:false, payload, error:'' };
+  } catch(error) {
+    technicianPerformanceState = { period, loading:false, payload:null, error:error.message || 'Não foi possível carregar a premiação.' };
+  }
+  if (opsIndicadoresTab === 'bonus') renderEquipes();
+}
+
+function opsSetPerformancePeriod() {
+  opsLoadPerformance({ period:document.getElementById('performance-period')?.value || performanceDefaultPeriod() });
+}
+
+async function opsSavePerformanceQuality(technicianId) {
+  const period = technicianPerformanceState.period || performanceDefaultPeriod();
+  const score = Number(document.getElementById(`performance-quality-${technicianId}`)?.value);
+  const comment = document.getElementById(`performance-comment-${technicianId}`)?.value?.trim() || '';
+  try {
+    await requestBackendJson(`/api/technician-performance/cycles/${encodeURIComponent(period)}/results/${encodeURIComponent(technicianId)}/quality`, {
+      method:'PUT', body:JSON.stringify({ quality_score:score, quality_comment:comment })
+    });
+    toast('Avaliação de qualidade salva.', 'ok');
+    await opsLoadPerformance({ period });
+  } catch(error) {
+    toast(error.message || 'Não foi possível salvar a avaliação.', 'err');
+  }
+}
+
+async function opsPerformanceAction(action) {
+  const period = technicianPerformanceState.period || performanceDefaultPeriod();
+  const needsReason = ['approve','reject','reopen'].includes(action);
+  const labels = { submit:'Enviar ciclo para aprovação', approve:'Aprovar ciclo', reject:'Rejeitar ciclo', reopen:'Reabrir ciclo' };
+  const reason = needsReason ? prompt(`${labels[action]} — informe a justificativa:`) : '';
+  if (needsReason && (!reason || reason.trim().length < 3)) return;
+  try {
+    await requestBackendJson(`/api/technician-performance/cycles/${encodeURIComponent(period)}/${action}`, {
+      method:'POST', body:JSON.stringify(reason ? { reason:reason.trim() } : {})
+    });
+    toast(action === 'submit' ? 'Ciclo enviado para aprovação.' : 'Ciclo atualizado.', 'ok');
+    await opsLoadPerformance({ period });
+  } catch(error) {
+    toast(error.message || 'Não foi possível atualizar o ciclo.', 'err');
+  }
+}
+
+function opsShowPerformanceEvidence(technicianId) {
+  const result = (technicianPerformanceState.payload?.results || []).find(item => String(item.technician_id) === String(technicianId));
+  if (!result) return;
+  const modal = document.getElementById('modal');
+  document.getElementById('modal-title').textContent = `Premiação — ${result.technician_name || 'Técnico'}`;
+  document.getElementById('modal-body').innerHTML = `
+    <div class="grid-3 mb3">
+      <div class="card"><div class="card-label">Execução</div><div class="card-value">${performanceNumber(result.execution_score)}/40</div></div>
+      <div class="card"><div class="card-label">Pontualidade</div><div class="card-value">${performanceNumber(result.punctuality_score)}/25</div></div>
+      <div class="card"><div class="card-label">Registros</div><div class="card-value">${performanceNumber(result.records_score)}/20</div></div>
+    </div>
+    <div class="ops-detail-list">${(result.evidence || []).map(item => `
+      <div class="ops-detail-row">
+        <div style="display:flex;justify-content:space-between;gap:10px"><strong>${sanitize(item.cliente || 'Cliente')}</strong><span class="mono">${sanitize(item.date || '')} ${sanitize(item.horario || '')}</span></div>
+        <div class="text-muted">Crédito ${performanceNumber(item.credit)} · ${item.completed ? 'Executada' : 'Não executada'} · ${item.on_time ? 'No prazo' : 'Sem pontualidade'} · ${item.portal_record ? 'Registro completo' : 'Sem registro completo'}</div>
+      </div>`).join('') || '<div class="text-muted">Sem evidências no período.</div>'}</div>`;
+  document.getElementById('modal-del').style.display = 'none';
+  modal.classList.remove('svc-edit-modal','day-detail-modal','changelog-modal','diagnostics-modal');
+  modal.classList.add('open');
+}
 
 function opsIsExecuted(s) {
   const status = String(s?.status || s?.st || '').toLowerCase();
@@ -13819,15 +13938,50 @@ function opsRenderEquipes(rows) {
   </div>`;
 }
 
-function opsRenderBonus(rows) {
-  return `<div class="card">
-    <div class="ops-panel-title"><h3>Prévia de Bonificação</h3><span class="chip chip-orange">Prévia parcial</span></div>
-    <div class="ops-note mb3">Prévia de bonificação baseada em dados parciais. A decisão final deve considerar validação manual, qualidade do serviço, reclamações, retrabalho, pontualidade e observações do gestor.</div>
-    <div class="tbl-wrap"><table>
-      <thead><tr><th>Técnico</th><th>Executados</th><th>Taxa</th><th>Noturnos</th><th>Pendentes</th><th>Índice parcial</th><th>Elegibilidade parcial</th><th>Observação do gestor</th><th></th></tr></thead>
-      <tbody>${rows.map(r => `<tr><td class="bold">${sanitize(r.nome)}</td><td class="mono text-green">${r.exec}</td><td>${opsPercentBar(r.tx, opsPerformance(r.tx).color)}</td><td class="mono">${r.noturno}</td><td class="mono">${r.pend}</td><td>${opsPercentBar(r.indice, 'var(--blue)')}</td><td><span class="chip ${r.chip}">${r.elegibilidade}</span></td><td style="color:var(--text3)">Validação manual necessária</td><td>${opsDetailButton('bonus', r.id)}</td></tr>`).join('') || '<tr><td colspan="9" style="text-align:center;color:var(--text3);padding:18px">Sem técnicos no período.</td></tr>'}</tbody>
-    </table></div>
-  </div>`;
+function opsRenderBonus() {
+  const state = technicianPerformanceState;
+  const period = state.period || performanceDefaultPeriod();
+  const payload = state.payload;
+  const cycle = payload?.cycle;
+  const results = payload?.results || [];
+  const isOpen = ['rascunho','reaberto'].includes(cycle?.status);
+  const isReview = cycle?.status === 'em_revisao';
+  const isClosed = ['aprovado','rejeitado'].includes(cycle?.status);
+  const cycleActions = !cycle
+    ? `<button class="btn btn-primary btn-sm" onclick="opsLoadPerformance({period:document.getElementById('performance-period')?.value || '${period}',refresh:true})">Gerar prévia</button>`
+    : isOpen
+      ? `<button class="btn btn-ghost btn-sm" onclick="opsLoadPerformance({period:document.getElementById('performance-period')?.value || '${period}',refresh:true})">Recalcular</button><button class="btn btn-primary btn-sm" onclick="opsPerformanceAction('submit')">Enviar para aprovação</button>`
+      : isReview
+        ? `<button class="btn btn-primary btn-sm" onclick="opsPerformanceAction('approve')">Aprovar ciclo</button><button class="btn btn-ghost btn-sm" onclick="opsPerformanceAction('reject')">Rejeitar ciclo</button><button class="btn btn-ghost btn-sm" onclick="opsPerformanceAction('reopen')">Reabrir</button>`
+        : `<button class="btn btn-ghost btn-sm" onclick="opsPerformanceAction('reopen')">Reabrir ciclo</button>`;
+  const reasonLabel = reason => ({ minimo_de_5_os_nao_atingido:'menos de 5 OS', qualidade_pendente:'qualidade pendente', pontuacao_abaixo_de_85:'abaixo de 85 pontos', pendencia_operacional_grave:'pendência grave' })[reason] || reason;
+  return `
+    <div class="card">
+      <div class="ops-panel-title"><h3>Premiação por Desempenho</h3>${cycle ? `<span class="chip ${cycle.status === 'aprovado' ? 'chip-green' : cycle.status === 'em_revisao' ? 'chip-blue' : 'chip-orange'}">${sanitize(performanceCycleStatusLabel(cycle.status))}</span>` : '<span class="chip chip-gray">Sem ciclo</span>'}</div>
+      <div class="ops-note mb3">Nota fixa de 100 pontos: execução 40, pontualidade 25, registros pelo portal 20 e qualidade 15. Exige 5 OS, nota 85+ e nenhuma pendência grave.</div>
+      <div class="flex gap2 mb3" style="flex-wrap:wrap;align-items:end">
+        <div><div class="card-label">Ciclo mensal</div><input id="performance-period" class="finput" type="month" value="${escapeHtmlAttr(period)}" onchange="opsSetPerformancePeriod()"></div>
+        ${cycleActions}
+      </div>
+      ${state.loading ? '<div class="ui-empty-state">Carregando pontuação...</div>' : state.error ? `<div class="note" style="color:var(--orange)">${sanitize(state.error)}<div class="mt2"><button class="btn btn-ghost btn-sm" onclick="opsLoadPerformance({period:document.getElementById('performance-period')?.value || '${period}'})">Tentar novamente</button></div></div>` : !cycle ? '<div class="ui-empty-state">Gere a prévia para iniciar o ciclo mensal. O primeiro ciclo será identificado como piloto.</div>' : `
+        <div class="grid-kpi mb3">
+          <div class="card"><div class="card-label">Modalidade</div><div class="card-value">${cycle.mode === 'pilot' ? 'Piloto' : 'Oficial'}</div></div>
+          <div class="card"><div class="card-label">Técnicos</div><div class="card-value">${results.length}</div></div>
+          <div class="card card-green"><div class="card-label">Elegíveis</div><div class="card-value cv-green">${results.filter(item => item.eligible).length}</div></div>
+          <div class="card"><div class="card-label">Avaliações pendentes</div><div class="card-value">${results.filter(item => item.quality_score === null || item.quality_score === undefined).length}</div></div>
+        </div>
+        <div class="tbl-wrap"><table>
+          <thead><tr><th>Técnico</th><th>OS</th><th>Execução</th><th>Pontualidade</th><th>Registros</th><th>Qualidade</th><th>Nota final</th><th>Elegibilidade</th><th></th></tr></thead>
+          <tbody>${results.map(item => {
+            const reasons = (item.ineligible_reasons || []).map(reasonLabel).join(', ');
+            const qualityEditor = isOpen
+              ? `<div style="display:grid;gap:5px;min-width:150px"><select class="fsel" id="performance-quality-${escapeHtmlAttr(item.technician_id)}">${Array.from({length:16},(_,score) => `<option value="${score}" ${Number(item.quality_score) === score ? 'selected' : ''}>${score}/15</option>`).join('')}</select><input class="finput" id="performance-comment-${escapeHtmlAttr(item.technician_id)}" value="${escapeHtmlAttr(item.quality_comment || '')}" placeholder="Justificativa se < 15"><button class="btn btn-ghost btn-xs" onclick="opsSavePerformanceQuality(${jsArg(item.technician_id)})">Salvar</button></div>`
+              : `<span class="mono">${item.quality_score === null || item.quality_score === undefined ? 'Pendente' : performanceNumber(item.quality_score) + '/15'}</span>${item.quality_comment ? `<div class="text-muted">${sanitize(item.quality_comment)}</div>` : ''}`;
+            return `<tr><td class="bold">${sanitize(item.technician_name)}</td><td class="mono">${item.eligible_service_count}</td><td class="mono">${performanceNumber(item.execution_score)}/40</td><td class="mono">${performanceNumber(item.punctuality_score)}/25</td><td class="mono">${performanceNumber(item.records_score)}/20</td><td>${qualityEditor}</td><td class="bold">${performanceNumber(item.final_score)}/100</td><td>${item.eligible ? '<span class="chip chip-green">Elegível</span>' : `<span class="chip chip-orange">${sanitize(reasons || 'Em avaliação')}</span>`}</td><td><button class="btn btn-ghost btn-xs" onclick="opsShowPerformanceEvidence(${jsArg(item.technician_id)})">Evidências</button></td></tr>`;
+          }).join('') || '<tr><td colspan="9" class="text-muted" style="text-align:center;padding:18px">Nenhum técnico ativo no ciclo.</td></tr>'}</tbody>
+        </table></div>
+        ${payload?.audits?.length ? `<div class="text-muted mt3">Última movimentação: ${sanitize(payload.audits[0].action || '')} · ${sanitize(payload.audits[0].actor_name || 'Sistema')}</div>` : ''}`}
+    </div>`;
 }
 
 function renderEquipes(){
@@ -13839,13 +13993,13 @@ function renderEquipes(){
     tecnicos: opsAggregateTecnicos(svcs),
     servicos: opsAggregateServicos(svcs),
     equipes: opsAggregateEquipes(svcs),
-    bonus: opsBonusRows(svcs)
+    bonus: []
   };
   const contentByTab = {
     tecnicos: opsRenderTecnicos(rows.tecnicos),
     servicos: opsRenderServicos(rows.servicos),
     equipes: opsRenderEquipes(rows.equipes),
-    bonus: opsRenderBonus(rows.bonus)
+    bonus: opsRenderBonus()
   };
   document.getElementById('equipes-content').innerHTML = `
     <div class="ops-shell">
@@ -17241,7 +17395,7 @@ function showCLDetail(id){
     <div><div class="card-label mb2">Ocorrencias do dia</div>${checklistOccurrencesHtml(r.ocorrencias)}</div>
   `;
   currentDelId={type:'cl',id};
-  document.getElementById('modal-del').style.display='inline-flex';
+  document.getElementById('modal-del').style.display=canDeleteRecords()?'inline-flex':'none';
   document.getElementById('modal').classList.add('open');
 }
 
@@ -17969,15 +18123,76 @@ function clearAppAuthSession(){
 }
 
 function openAuthModal(){
+  unmountProtectedApp();
+  document.getElementById('auth-startup')?.remove();
   const modal = document.getElementById('auth-modal');
   if(modal) modal.classList.add('open');
   const emailInput = document.getElementById('auth-email');
   if(emailInput) setTimeout(()=>emailInput.focus(), 30);
+  loadAuthOptions();
 }
 
 function closeAuthModal(){
   const modal = document.getElementById('auth-modal');
   if(modal) modal.classList.remove('open');
+  document.getElementById('auth-startup')?.remove();
+}
+
+function toggleAuthPassword(){
+  const input = document.getElementById('auth-password');
+  const button = document.getElementById('auth-password-toggle');
+  if(!input || !button) return;
+  const showing = input.type === 'password';
+  input.type = showing ? 'text' : 'password';
+  button.textContent = showing ? 'Ocultar' : 'Mostrar';
+  button.setAttribute('aria-label', showing ? 'Ocultar senha' : 'Mostrar senha');
+}
+
+function mountProtectedApp(){
+  if(document.getElementById('protected-app-root')) return true;
+  const template = document.getElementById('protected-app-template');
+  const authModal = document.getElementById('auth-modal');
+  if(!template?.content || !authModal) return false;
+  document.body.insertBefore(template.content.cloneNode(true), authModal.parentElement || authModal);
+  const user = appAuthOfflineProof?.user || loadAppAuthSession()?.user || null;
+  document.body.dataset.appRole = String(user?.role || '');
+  updateAuthUI(user, { offline: appAuthOfflineMode });
+  setOfflineAccessUI(appAuthOfflineMode, user, appAuthOfflineProof);
+  return !!document.getElementById('protected-app-root');
+}
+
+function unmountProtectedApp(){
+  document.getElementById('protected-app-root')?.remove();
+}
+
+async function loadAuthOptions(){
+  const button = document.getElementById('auth-magic-link-btn');
+  if(!button) return;
+  button.style.display = 'none';
+  try {
+    const response = await fetch(`${API_BASE_URL}/api/app-auth/options`);
+    if(!response.ok) return;
+    const options = await response.json();
+    button.style.display = options?.magic_link_enabled === true ? 'inline-flex' : 'none';
+  } catch(e) {
+    button.style.display = 'none';
+  }
+}
+
+function trapAuthModalFocus(event){
+  if(event.key !== 'Tab') return;
+  const modal = document.getElementById('auth-modal');
+  if(!modal?.classList.contains('open')) return;
+  const focusable = [...modal.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])')]
+    .filter(element => element.offsetParent !== null);
+  if(!focusable.length) { event.preventDefault(); modal.focus(); return; }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if(event.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+    event.preventDefault(); last.focus();
+  } else if(!event.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+    event.preventDefault(); first.focus();
+  }
 }
 
 function authDisplayName(user){
@@ -17987,6 +18202,14 @@ function authDisplayName(user){
   return nome || user.email || 'usuário';
 }
 
+function currentAppRole(){
+  const sessionUser = loadAppAuthSession()?.user || appAuthOfflineProof?.user || null;
+  return String(sessionUser?.role || '').trim().toLowerCase();
+}
+
+function canDeleteRecords(){
+  return currentAppRole() === 'admin';
+}
 function updateAuthUI(user, options = {}){
   const info = document.getElementById('auth-user-info');
   const btnLogout = document.getElementById('auth-logout-btn');
@@ -18018,6 +18241,7 @@ function bindAuthEvents(){
       await login();
     });
   }
+  document.addEventListener('keydown', trapAuthModalFocus);
 
   if(btnLogout){
     btnLogout.addEventListener('click', async () => {
@@ -18285,6 +18509,27 @@ async function logout(){
   }
 }
 
+async function showServiceAudit(serviceId){
+  try {
+    const logs = await requestBackendJson(`/api/activity-logs?entity_id=${encodeURIComponent(serviceId)}&limit=50`);
+    const labels = { create:'Criado', update:'Editado', delete:'Excluído', complete_manual:'Concluído manualmente', resolve_problem_complete:'Concluído com ressalva', reschedule:'Reagendado', cancel:'Cancelado' };
+    const rows = Array.isArray(logs) ? logs : [];
+    document.getElementById('modal-title').textContent = 'Histórico do serviço';
+    document.getElementById('modal-body').innerHTML = rows.length ? rows.map(item => {
+      const at = item.created_at ? new Date(item.created_at).toLocaleString('pt-BR') : 'Horário indisponível';
+      const action = labels[item.action] || item.action || item.method || 'Alteração';
+      const actor = item.actor_name || item.actor_email || (item.actor_source === 'anonymous' ? 'Acesso não identificado' : 'Sistema');
+      const reason = item.payload?.reason || item.payload?.status_reason || '';
+      return `<div class="card" style="padding:12px;margin-bottom:8px"><div style="font-weight:800">${sanitize(action)}</div><div class="text-muted" style="font-size:12px;margin-top:4px">${sanitize(at)} · ${sanitize(actor)}</div>${reason ? `<div style="font-size:12px;margin-top:6px">Motivo: ${sanitize(reason)}</div>` : ''}</div>`;
+    }).join('') : '<div class="text-muted">Nenhuma movimentação registrada para este serviço.</div>';
+    document.getElementById('modal-del').style.display = 'none';
+    document.getElementById('modal').classList.remove('svc-edit-modal','day-detail-modal','changelog-modal','diagnostics-modal');
+    document.getElementById('modal').classList.add('open');
+  } catch(error) {
+    toast(error.message || 'Não foi possível consultar o histórico.', 'err');
+  }
+}
+
 function closeModal(){
   const modal = document.getElementById('modal');
   modal.classList.remove('open','svc-edit-modal','day-detail-modal','changelog-modal','diagnostics-modal');
@@ -18292,6 +18537,10 @@ function closeModal(){
 }
 async function delRecord(){
   if(!currentDelId){return;}
+  if(!canDeleteRecords()){
+    toast('Somente administradores podem excluir registros. A alteração ficará registrada.', 'err');
+    return;
+  }
   if(!confirmAction('Excluir permanentemente?'))return;
   if(currentDelId.type==='svc'){
     const id = currentDelId.id;
@@ -18800,11 +19049,8 @@ async function carregarClientesParaLembretes() {
 async function carregarCustomerReminders(serviceIds = []) {
   if (!serviceIds.length) { customerReminders = []; return []; }
   try {
-    const { data, error } = await supabaseClient
-      .from('customer_reminders')
-      .select('*')
-      .in('service_id', serviceIds.map(String));
-    if (error) throw error;
+    const ids = serviceIds.map(String).slice(0, 500).join(',');
+    const data = await requestBackendJson(`/api/customer-reminders?service_ids=${encodeURIComponent(ids)}`);
     customerReminders = data || [];
     customerRemindersSchemaReady = true;
   } catch(e) {
@@ -19041,12 +19287,10 @@ async function registrarCustomerReminderManualAberto(item) {
     updated_at: now
   };
   try {
-    const { data, error } = await supabaseClient
-      .from('customer_reminders')
-      .upsert(payload, { onConflict: 'service_id,tipo,canal' })
-      .select();
-    if (error) throw error;
-    const saved = data?.[0] || payload;
+    const saved = await requestBackendJson('/api/customer-reminders', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
     const key = reminderKey(item.serviceId, item.tipo);
     customerReminders = [...(customerReminders || []).filter(r => reminderKey(String(r.service_id), r.tipo, r.canal || 'evolution_api') !== key), saved];
     return saved;
@@ -19084,12 +19328,10 @@ async function upsertCustomerReminderStatus(item, status, extra = {}) {
     ...extra
   };
   try {
-    const { data, error } = await supabaseClient
-      .from('customer_reminders')
-      .upsert(payload, { onConflict: 'service_id,tipo,canal' })
-      .select();
-    if (error) throw error;
-    const saved = data?.[0] || payload;
+    const saved = await requestBackendJson('/api/customer-reminders', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
     const key = reminderKey(item.serviceId, item.tipo);
     customerReminders = [...(customerReminders || []).filter(r => reminderKey(String(r.service_id), r.tipo, r.canal || 'evolution_api') !== key), saved];
     return saved;
@@ -19151,13 +19393,10 @@ async function enviarCustomerReminderEvolution(index) {
   }
 
   try {
-    const response = await fetch(`${API_BASE_URL}/api/customer-reminders/${encodeURIComponent(saved.id)}/send`, {
+    const payload = await requestBackendJson(`/api/customer-reminders/${encodeURIComponent(saved.id)}/send`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ destino: item.contato.numero, mensagem })
     });
-    const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(payload.error || payload.erro || `HTTP ${response.status}`);
     const key = reminderKey(item.serviceId, item.tipo);
     customerReminders = [...(customerReminders || []).filter(r => reminderKey(String(r.service_id), r.tipo, r.canal || 'evolution_api') !== key), payload];
     toast('Lembrete enviado via Evolution', 'ok');
@@ -20398,7 +20637,7 @@ const CHANGELOG = {
     resumo: 'Melhorias rápidas v7.5 — footer dinâmico, realtime Supabase, modal calendário e indicador nuvem',
     mudancas: [
       { tipo:'UI',          desc:'Footer sidebar agora mostra contagem dinâmica de serviços (${services.length} serviços · Jan–Mar 2026)' },
-      { tipo:'Realtime',    desc:'listenSupabase(): escuta mudanças em tempo real na tabela services (insert/update/delete) e atualiza UI automaticamente' },
+      { tipo:'Sincronização', desc:'listenSupabase(): atualiza a agenda periodicamente pelo backend autenticado' },
       { tipo:'UI',          desc:'Calendário mensal: clique em células com serviços abre modal do dia (showDayDetail) com botões de ação' },
       { tipo:'UI',          desc:'Indicador de sincronização na topbar: "⏳ Sincronizando..." durante operações, "✓ Nuvem" quando online' },
     ],
@@ -20613,7 +20852,7 @@ function abrirEdicaoEquipe(id) {
     </div>
     <button class="btn btn-primary btn-sm" onclick="salvarEdicaoEquipe(${jsArg(id)})">Salvar alterações</button>
   `;
-  document.getElementById('modal-del').style.display = 'inline-flex';
+  document.getElementById('modal-del').style.display = canDeleteRecords() ? 'inline-flex' : 'none';
   currentDelId = {type:'svc', id};
   document.getElementById('modal').classList.add('open');
   renderTecnicos(getServiceTecnicosIds(s), 'eq-tecnicos-container');
@@ -21394,19 +21633,24 @@ function refreshPages() {
   if (currentPage === 'servicos-funcionario') renderServicosFuncionario();
 }
 
+async function pollServicesFromBackend() {
+  if (!USAR_SUPABASE || servicesPollingInFlight || !navigator.onLine || document.hidden) return;
+  servicesPollingInFlight = true;
+  try {
+    await carregarServicesDoSupabase();
+    lastSyncAt = Date.now();
+    setConnectionState('online');
+  } finally {
+    servicesPollingInFlight = false;
+  }
+}
+
 function listenSupabase() {
-  if (!USAR_SUPABASE) return;
-  supabaseClient
-    .channel('services_changes')
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'services' }, (payload) => {
-      console.log('Supabase change:', payload);
-      syncServiceFromPayload(payload);
-      saveSvcs();
-      refreshPages();
-      lastSyncAt = Date.now();
-      setConnectionState('online');
-    })
-    .subscribe();
+  if (!USAR_SUPABASE || window._servicesBackendPolling) return;
+  window._servicesBackendPolling = setInterval(pollServicesFromBackend, SERVICES_POLL_INTERVAL_MS);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) pollServicesFromBackend();
+  });
 }
 
 
@@ -21838,7 +22082,7 @@ function renderInventory() {
         <button class="btn btn-ghost btn-xs" onclick="openInventoryMovement('saida', ${jsArg(product.id)})">Saída</button>
         <button class="btn btn-ghost btn-xs" onclick="openInventoryMovement('entrada', ${jsArg(product.id)})">Entrada</button>
         <button class="btn btn-ghost btn-xs" onclick="openInventoryProduct(${jsArg(product.id)})">Editar</button>
-        <button class="btn btn-ghost btn-xs" style="color:var(--red)" onclick="deleteInventoryProduct(${jsArg(product.id)})">Excluir</button>
+        ${canDeleteRecords() ? `<button class="btn btn-ghost btn-xs" style="color:var(--red)" onclick="deleteInventoryProduct(${jsArg(product.id)})">Excluir</button>` : ''}
       </div></td>
     </tr>`).join('') : '<tr><td colspan="10" class="text-muted">Nenhum produto encontrado.</td></tr>';
   renderInventoryProductPagination(visibleProducts.length, pagedProducts.length, productPageCount, inventoryProductPage);
@@ -22362,7 +22606,7 @@ function renderTecnicoConfigRow(t = {}) {
   const contato = [t.telefone, t.whatsapp && t.whatsapp !== t.telefone ? t.whatsapp : ''].filter(Boolean);
   const portalOk = t.portal_login_enabled && t.has_portal_pin;
   return `<tr>
-    <td class="bold">${sanitize(nome)}</td>
+    <td class="bold"><div>${sanitize(nome)}</div>${portalOk && t.id ? `<div class="mono" style="font-size:10px;color:var(--text3);font-weight:600;margin-top:3px">Código: ${sanitize(String(t.id))}</div>` : ''}</td>
     <td class="mono">${sanitize(contato.length ? contato.join(' · ') : 'sem telefone')}</td>
     <td>${t.ativo ? '<span class="chip chip-green">Ativo</span>' : '<span class="chip chip-orange">Inativo</span>'}</td>
     <td>${portalOk ? '<span class="chip chip-green">Portal habilitado</span>' : '<span class="chip chip-orange">Sem PIN</span>'}</td>
@@ -22371,7 +22615,7 @@ function renderTecnicoConfigRow(t = {}) {
         <button class="btn btn-ghost btn-sm" onclick="toggleTecnico(${jsArg(t.id)}, ${!t.ativo})">${t.ativo ? 'Desativar' : 'Ativar'}</button>
         <button class="btn btn-ghost btn-sm" onclick="gerarPinTecnico(${jsArg(t.id)}, ${jsArg(nome)})">${t.has_portal_pin ? 'Trocar PIN' : 'Gerar PIN'}</button>
         <button class="btn btn-ghost btn-sm" onclick="revogarAcessoTecnico(${jsArg(t.id)})">Desconectar sessões</button>
-        <button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="excluirTecnico(${jsArg(t.id)}, ${jsArg(nome)})">Excluir</button>
+        ${canDeleteRecords() ? `<button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="excluirTecnico(${jsArg(t.id)}, ${jsArg(nome)})">Excluir</button>` : ''}
       </div>
     </td>
   </tr>`;
@@ -22458,8 +22702,8 @@ async function carregarVeiculosConfig() {
           <button class="btn btn-primary btn-sm" onclick="abrirCadastroVeiculoFrota(null, 'config')">Novo veículo</button>
         </div>
         <div class="tbl-wrap"><table>
-          <thead><tr><th>Veículo</th><th>Placa</th><th>KM</th><th>Rodízio</th><th>Status</th><th>Ações</th></tr></thead>
-          <tbody>${items.map(v => `<tr><td class="bold">${sanitize(v.nome)}</td><td class="mono">${sanitize(v.placa || '—')}</td><td class="mono">${Number(v.quilometragem_atual || 0).toLocaleString('pt-BR')}</td><td>${sanitize(v.rodizio?.dia_rodizio || '—')}</td><td>${v.ativo ? '<span class="chip chip-green">Ativo</span>' : '<span class="chip chip-orange">Inativo</span>'}</td><td style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="abrirCadastroVeiculoFrota(${jsArg(v.id)}, 'config')">Editar</button><button class="btn btn-ghost btn-sm" onclick="toggleVeiculo(${jsArg(v.id)}, ${!v.ativo})">${v.ativo ? 'Desativar' : 'Ativar'}</button><button class="btn btn-ghost btn-sm" onclick="abrirVeiculoNaFrota(${jsArg(v.id)})">Abrir Frota</button></td></tr>`).join('')}</tbody>
+          <thead><tr><th>Veículo</th><th>Placa</th><th>RENAVAM</th><th>KM</th><th>Rodízio</th><th>Status</th><th>Ações</th></tr></thead>
+          <tbody>${items.map(v => `<tr><td class="bold">${sanitize(v.nome)}</td><td class="mono">${sanitize(v.placa || '—')}</td><td class="mono">${sanitize(v.renavam || '—')}</td><td class="mono">${Number(v.quilometragem_atual || 0).toLocaleString('pt-BR')}</td><td>${sanitize(v.rodizio?.dia_rodizio || '—')}</td><td>${v.ativo ? '<span class="chip chip-green">Ativo</span>' : '<span class="chip chip-orange">Inativo</span>'}</td><td style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="abrirCadastroVeiculoFrota(${jsArg(v.id)}, 'config')">Editar</button><button class="btn btn-ghost btn-sm" onclick="toggleVeiculo(${jsArg(v.id)}, ${!v.ativo})">${v.ativo ? 'Desativar' : 'Ativar'}</button><button class="btn btn-ghost btn-sm" onclick="abrirVeiculoNaFrota(${jsArg(v.id)})">Abrir Frota</button></td></tr>`).join('')}</tbody>
         </table></div>
       </div>`;
   } catch(e) { container.innerHTML = '<div class="text-muted" style="color:var(--red)">Erro: ' + e.message + '</div>'; }
@@ -22515,7 +22759,7 @@ async function carregarTiposServicoConfig() {
               <td><span style="display:inline-block;width:18px;height:18px;border-radius:50%;background:${cor};border:2px solid var(--border2);vertical-align:middle"></span> <span style="font-family:var(--mono);font-size:10px;color:var(--text3)">${cor}</span></td>
               <td style="display:flex;gap:4px">
                 <button class="btn btn-ghost btn-xs" onclick="abrirModalTipoServico('${t.id}')">\u270F\uFE0F Editar</button>
-                <button class="btn btn-ghost btn-xs" style="color:var(--red)" onclick="excluirTipoServico('${t.id}', '${t.nome}')">\uD83D\uDDD1</button>
+                ${canDeleteRecords() ? `<button class="btn btn-ghost btn-xs" style="color:var(--red)" onclick="excluirTipoServico('${t.id}', '${t.nome}')">\uD83D\uDDD1</button>` : ''}
               </td>
             </tr>`;
           }).join('')}</tbody>
@@ -22706,10 +22950,16 @@ window.addEventListener('load', async () => {
   console.log('LetecLog v1.00 - Modo Producao iniciado');
   bindAuthEvents();
   bindConnectionEvents();
-  loadState();
   await refreshBackendCapabilities();
   const autenticado = await checkAuth();
   if(!autenticado) return;
+  if(!mountProtectedApp()) {
+    openAuthModal();
+    toast('Não foi possível carregar a área interna. Atualize a página.', 'err');
+    return;
+  }
+  loadState();
+  await refreshBackendCapabilities();
   setConnectionState(appAuthOfflineMode ? 'offline' : (navigator.onLine ? 'syncing' : 'offline'));
   if (!appAuthOfflineMode) listenSupabase();
   await carregarCatalogosServico();

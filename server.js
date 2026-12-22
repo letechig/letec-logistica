@@ -10,6 +10,7 @@ const { DistanceClient, parseMatrixLocations } = require('./src/logistics/distan
 const { validateService, buildDayRoutes } = require('./src/logistics/engine');
 const { createClientService } = require('./src/services/clientService');
 const { createAppointmentService } = require('./src/services/appointmentService');
+const { SCORE_CONFIG, buildTechnicianPerformance, periodBounds } = require('./src/services/technicianPerformanceService');
 require('dotenv').config();
 
 const app = express();
@@ -23,12 +24,19 @@ const NOMINATIM_USER_AGENT = String(process.env.NOMINATIM_USER_AGENT || 'LetecLo
 const GEOCODE_MIN_INTERVAL_MS = Math.max(1000, Number(process.env.GEOCODE_MIN_INTERVAL_MS || 1100));
 const CHECKLIST_PHOTO_BUCKET = process.env.CHECKLIST_PHOTO_BUCKET || 'checklist-photos';
 const CHECKLIST_PHOTO_MAX_BYTES = Number(process.env.CHECKLIST_PHOTO_MAX_BYTES || 5 * 1024 * 1024);
+const API_AUTH_REQUIRED = String(process.env.API_AUTH_REQUIRED || 'true').toLowerCase() !== 'false';
+if (process.env.NODE_ENV === 'production' && !API_AUTH_REQUIRED) {
+  throw new Error('API_AUTH_REQUIRED nao pode ser false em producao');
+}
 const CLIENT_IMPORT_WORKBOOK = process.env.CLIENT_IMPORT_WORKBOOK ||
   path.resolve(__dirname, '..', 'BASE_CLIENTES_TRATADA_LETEC (1).xlsx');
 const allowedOrigins = String(process.env.ALLOWED_ORIGINS || '')
   .split(',')
   .map(origin => origin.trim())
   .filter(Boolean);
+if (process.env.NODE_ENV === 'production' && !allowedOrigins.length) {
+  throw new Error('ALLOWED_ORIGINS e obrigatoria em producao');
+}
 
 const corsOptions = {
   origin(origin, callback) {
@@ -1022,6 +1030,7 @@ function normalizeTechnicianEventPayload(input = {}, options = {}) {
 
   if (!partial || hasOwnValue(input, 'id')) payload.id = input.id !== undefined ? input.id : Date.now();
   set('date', cleanDateText);
+  set('technician_id', value => cleanNullableText(value, 120));
   set('tecnico', value => cleanText(value, 200));
   set('equipe', value => cleanText(value, 200));
   set('service_id', cleanNumber);
@@ -1775,11 +1784,17 @@ app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || '8mb' }));
 // 4. Global rate limiting (applies to all routes except /api/health)
 app.use(globalLimiter);
 
-// Supabase client
-const supabase = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY
-);
+// O backend opera como a fronteira confiavel do banco. A chave anon/publishable
+// pertence somente ao navegador e nunca pode ser usada como fallback aqui:
+// com RLS habilitado ela nao tem acesso aos dados, como deve ser.
+const supabaseUrl = String(process.env.SUPABASE_URL || '').trim();
+const supabaseServiceRoleKey = String(process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+if (!supabaseUrl || !supabaseServiceRoleKey) {
+  throw new Error('SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY sao obrigatorios no backend');
+}
+const supabase = createClient(supabaseUrl, supabaseServiceRoleKey, {
+  auth: { persistSession: false, autoRefreshToken: false }
+});
 app.locals.supabase = supabase;
 
 function getSupabaseClient() {
@@ -1851,6 +1866,7 @@ function verifyPassword(password, storedHash) {
 }
 
 const LEGACY_APP_AUTH_LOGIN_ENABLED = String(process.env.LEGACY_APP_AUTH_LOGIN_ENABLED || 'true').toLowerCase() !== 'false';
+const MAGIC_LINK_ENABLED = String(process.env.SUPABASE_MAGIC_LINK_ENABLED || '').trim().toLowerCase() === 'true';
 
 function generateTechnicianPin() {
   return String(crypto.randomInt(0, 1000000)).padStart(6, '0');
@@ -1882,7 +1898,7 @@ function verifyTechnicianPin(pin, storedHash) {
 
 function publicTechnician(technician = {}) {
   if (!technician) return null;
-  const { portal_pin_hash, ...rest } = technician;
+  const { portal_pin_hash, portal_failed_attempts, portal_locked_until, portal_last_attempt_at, ...rest } = technician;
   return {
     ...rest,
     portal_login_enabled: technician.portal_login_enabled !== false,
@@ -1907,40 +1923,49 @@ function textMatchesTechnician(technician = {}, value = '') {
 }
 
 function eventMatchesTechnician(technician = {}, item = {}) {
+  if (item?.technician_id && technician?.id) return String(item.technician_id) === String(technician.id);
   return textMatchesTechnician(technician, `${item.tecnico || ''} ${item.equipe || ''}`);
 }
 
 async function findTechnicianForLogin(db, input = {}) {
   const id = cleanNullableText(input.technician_id || input.tecnico_id || input.id, 120);
-  const phone = normalizePhone(input.telefone || input.whatsapp || input.phone || '');
-  const name = cleanNullableText(input.nome || input.name || input.tecnico, 160);
-
+  const identifier = cleanNullableText(input.identifier || input.code || input.codigo || input.telefone || input.phone, 160);
+  const phone = normalizePhone(identifier);
   if (id) {
     const technician = await fetchTechnicianById(db, id);
     return technician ? [technician] : [];
   }
+  if (!identifier) return [];
 
-  if (phone) {
-    const { data, error } = await db
-      .from('technicians')
-      .select('*')
-      .or(`telefone.eq.${phone},whatsapp.eq.${phone}`)
-      .limit(5);
-    if (error) throw error;
-    return data || [];
+  // UUID is the private portal access code; names are never accepted as a credential.
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(identifier)) {
+    const technician = await fetchTechnicianById(db, identifier);
+    return technician ? [technician] : [];
   }
+  if (!phone || phone.length < 8) return [];
 
-  if (name) {
-    const { data, error } = await db
-      .from('technicians')
-      .select('*')
-      .ilike('nome', `%${name}%`)
-      .limit(5);
-    if (error) throw error;
-    return data || [];
-  }
+  const { data, error } = await db.from('technicians').select('*').eq('ativo', true).limit(5000);
+  if (error) throw error;
+  return (data || []).filter(technician =>
+    normalizePhone(technician.telefone) === phone || normalizePhone(technician.whatsapp) === phone
+  );
+}
 
-  return [];
+function technicianProgressiveLock(failures) {
+  const count = Math.max(0, Number(failures) || 0);
+  if (count < 3) return null;
+  const minutes = Math.min(60, 2 ** Math.min(count - 3, 6));
+  return new Date(Date.now() + minutes * 60 * 1000).toISOString();
+}
+
+async function updateTechnicianPinFailureState(db, technician, failures, lockedUntil) {
+  const { error } = await db.from('technicians').update({
+    portal_failed_attempts: failures,
+    portal_locked_until: lockedUntil,
+    portal_last_attempt_at: new Date().toISOString()
+  }).eq('id', technician.id);
+  if (error && !getMissingSchemaColumn(error)) throw error;
+  return !error;
 }
 
 async function authenticateTechnicianSession(req) {
@@ -2085,13 +2110,14 @@ async function resolveAppUserRole(req) {
     return null;
   });
   if (!appUser && user.email) {
-    const byEmail = await maybeSingle(
-      db.from('app_users')
-        .select('*')
-        .eq('email', user.email)
-        .eq('active', true)
-        .limit(1)
-    ).catch(error => {
+    const byEmail = await db.from('app_users')
+      .select('*')
+      .eq('active', true)
+      .then(({ data, error }) => {
+        if (error) throw error;
+        const normalizedEmail = normalizeEmail(user.email);
+        return (data || []).find(item => normalizeEmail(item.email) === normalizedEmail) || null;
+      }).catch(error => {
       if (!isMissingRelationError(error)) throw error;
       return null;
     });
@@ -2141,7 +2167,7 @@ function truncateText(value, maxLength = 500) {
 
 function redactAuditValue(key, value) {
   const lowered = String(key || '').toLowerCase();
-  if (/(password|senha|token|secret|authorization|api[_-]?key|assinatura|foto|image|base64)/.test(lowered)) {
+  if (/(password|senha|token|secret|authorization|api[_-]?key|pin|assinatura|foto|image|base64)/.test(lowered)) {
     return '[redacted]';
   }
   if (typeof value === 'string') {
@@ -2168,12 +2194,13 @@ function inferAuditEntity(req) {
   const parts = String(req.path || '').split('/').filter(Boolean);
   if (parts[0] !== 'api') return { entity: parts[0] || null, entityId: null };
   const entity = parts.slice(1, 3).join('/') || null;
-  const entityId = req.params?.id || req.params?.documento_id || req.params?.manutencao_id || req.body?.id || null;
+  const entityId = req.auditEntityId || req.params?.id || req.params?.documento_id || req.params?.manutencao_id || req.body?.id || null;
   return { entity, entityId: entityId === null || entityId === undefined ? null : String(entityId) };
 }
 
 function inferAuditAction(req, method) {
   const path = String(req?.path || '');
+  if (path === '/api/technician-auth/login') return 'technician_auth_attempt';
   if (/^\/api\/services\/[^/]+\/transition$/.test(path) && req?.body?.action) return String(req.body.action);
   if (path === '/api/app-auth/recovery') return 'auth_recovery_requested';
   if (path === '/api/app-auth/magic-link') return 'auth_magic_link_requested';
@@ -2190,6 +2217,7 @@ function inferAuditAction(req, method) {
 }
 
 async function resolveAuditActor(req) {
+  if (req.auditActorOverride) return req.auditActorOverride;
   const technicianAuth = await authenticateTechnicianSession(req).catch(() => null);
   if (technicianAuth?.technician) {
     return {
@@ -2249,7 +2277,7 @@ function auditActivityMiddleware(req, res, next) {
   res.on('finish', () => {
     const db = getSupabaseClient();
     const { entity, entityId } = inferAuditEntity(req);
-    const payload = buildAuditPayload(req.body || {});
+    const payload = req.auditPayloadOverride || buildAuditPayload(req.body || {});
     resolveAuditActor(req)
       .then(actor => db.from('activity_logs').insert([{
         ...actor,
@@ -2281,6 +2309,86 @@ function auditActivityMiddleware(req, res, next) {
 }
 
 app.use(auditActivityMiddleware);
+
+const PUBLIC_API_ROUTES = new Set([
+  'GET /api/health',
+  'GET /api/app-auth/options',
+  'POST /api/app-auth/login',
+  'POST /api/app-auth/recovery',
+  'POST /api/app-auth/magic-link',
+  'POST /api/technician-auth/login'
+]);
+
+const TECHNICIAN_API_ROUTES = [
+  ['GET', /^\/api\/technician-auth\/me$/],
+  ['POST', /^\/api\/technician-auth\/(?:logout|change-pin)$/],
+  ['GET', /^\/api\/services$/],
+  ['PUT', /^\/api\/services\/[^/]+$/],
+  ['GET', /^\/api\/checklists$/],
+  ['POST', /^\/api\/checklists$/],
+  ['PUT', /^\/api\/checklists\/[^/]+$/],
+  ['POST', /^\/api\/checklists\/photos(?:\/signed-url)?$/],
+  ['GET', /^\/api\/technician-events$/],
+  ['GET', /^\/api\/technician-performance$/],
+  ['POST', /^\/api\/technician-events$/],
+  ['GET', /^\/api\/technician-messages$/],
+  ['PUT', /^\/api\/technician-messages\/[^/]+\/read$/],
+  ['GET', /^\/api\/technicians$/],
+  ['GET', /^\/api\/veiculos$/]
+];
+
+function isPublicApiRequest(req) {
+  const routeKey = `${String(req.method || '').toUpperCase()} ${req.path}`;
+  if (PUBLIC_API_ROUTES.has(routeKey)) return true;
+  return false;
+}
+
+function technicianCanAccessApi(req) {
+  const method = String(req.method || '').toUpperCase();
+  return TECHNICIAN_API_ROUTES.some(([allowedMethod, pathPattern]) =>
+    method === allowedMethod && pathPattern.test(req.path)
+  );
+}
+
+async function requireProtectedApiAccess(req, res, next) {
+  if (!req.path.startsWith('/api/') || !API_AUTH_REQUIRED) {
+    return next();
+  }
+  if (isPublicApiRequest(req)) {
+    req.publicApiAccess = true;
+    return next();
+  }
+
+  try {
+    const technicianToken = extractTechnicianToken(req);
+    if (technicianToken) {
+      const technicianAuth = await authenticateTechnicianSession(req);
+      if (!technicianAuth) {
+        return res.status(401).json({ error: 'Sessao do tecnico invalida ou expirada', code: 'technician_session_required' });
+      }
+      if (!technicianCanAccessApi(req)) {
+        return res.status(403).json({ error: 'Acao nao permitida para o portal tecnico', code: 'technician_api_forbidden' });
+      }
+      req.apiTechnicianAuth = technicianAuth;
+      return next();
+    }
+
+    const actor = await resolveAppUserRole(req);
+    if (!actor) {
+      return res.status(401).json({ error: 'Autenticacao obrigatoria', code: 'authentication_required' });
+    }
+    if (!['admin', 'operador'].includes(String(actor.role || '').toLowerCase())) {
+      return res.status(403).json({ error: 'Perfil sem acesso a esta API', code: 'api_role_forbidden' });
+    }
+    req.apiActor = actor;
+    return next();
+  } catch (error) {
+    console.warn('[auth] Falha ao validar acesso da API:', error.message);
+    return res.status(401).json({ error: 'Nao foi possivel validar a sessao', code: 'authentication_failed' });
+  }
+}
+
+app.use(requireProtectedApiAccess);
 
 function getEvolutionConfig() {
   const apiUrl = String(process.env.EVOLUTION_API_URL || process.env.EVOLUTION_URL || '').replace(/\/$/, '');
@@ -3429,6 +3537,7 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'OK',
     message: 'Letec Logistics Backend is running',
+    securityMode: API_AUTH_REQUIRED ? 'authenticated-backend' : 'test-only-auth-disabled',
     mapsProvider: maps.provider,
     routingConfigured: maps.routingConfigured,
     geocodingConfigured: maps.geocodingConfigured,
@@ -3481,7 +3590,10 @@ app.get('/api/diagnostics/operational', async (req, res) => {
     'vehicles',
     'checklists',
     'technician_events',
-    'technician_messages'
+    'technician_messages',
+    'technician_performance_cycles',
+    'technician_performance_results',
+    'technician_performance_audits'
   ];
 
   const checksList = await Promise.all(tables.map(checkSupabaseTable));
@@ -3494,8 +3606,8 @@ app.get('/api/diagnostics/operational', async (req, res) => {
   const warnings = [];
 
   if (!process.env.SUPABASE_URL) warnings.push('SUPABASE_URL nao configurada no backend.');
-  if (!(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY)) {
-    warnings.push('Chave Supabase do backend nao configurada.');
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    warnings.push('SUPABASE_SERVICE_ROLE_KEY nao configurada no backend.');
   }
   if (failed.length) {
     warnings.push(`${failed.length} tabela(s) principal(is) com falha de consulta.`);
@@ -3508,7 +3620,7 @@ app.get('/api/diagnostics/operational', async (req, res) => {
     environment: process.env.NODE_ENV || 'development',
     checks,
     features: {
-      supabaseConfigured: !!(process.env.SUPABASE_URL && (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY)),
+      supabaseConfigured: !!(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY),
       mapsProvider: getMapProviderConfig().provider,
       routingConfigured: getMapProviderConfig().routingConfigured,
       geocodingConfigured: getMapProviderConfig().geocodingConfigured,
@@ -3814,6 +3926,7 @@ app.post('/api/services/customer-link-repair', strictLimiter, async (req, res) =
 
 app.post('/api/technician-auth/login', technicianLoginLimiter, async (req, res) => {
   try {
+    req.auditPayloadOverride = {};
     const db = getSupabaseClient();
     const pin = String(req.body?.pin || '').replace(/\D/g, '');
     if (!/^\d{6}$/.test(pin)) return res.status(400).json({ error: 'PIN deve ter 6 digitos', code: 'invalid_pin' });
@@ -3823,12 +3936,23 @@ app.post('/api/technician-auth/login', technicianLoginLimiter, async (req, res) 
     if (matches.length > 1) return res.status(409).json({ error: 'Identifique o tecnico pelo ID ou telefone completo', code: 'ambiguous_technician' });
 
     const technician = matches[0];
+    req.auditEntityId = technician.id;
+    req.auditPayloadOverride = { technician_id: technician.id };
     if (technician.ativo === false || technician.portal_login_enabled === false || !technician.portal_pin_hash) {
       return res.status(403).json({ error: 'Acesso do portal nao habilitado para este tecnico', code: 'portal_login_disabled' });
     }
+    const lockedUntil = technician.portal_locked_until ? new Date(technician.portal_locked_until).getTime() : 0;
+    if (lockedUntil > Date.now()) {
+      return res.status(429).json({ error: 'Acesso temporariamente bloqueado. Tente novamente mais tarde.', code: 'technician_pin_locked' });
+    }
     if (!verifyTechnicianPin(pin, technician.portal_pin_hash)) {
+      const failures = Math.max(0, Number(technician.portal_failed_attempts) || 0) + 1;
+      const nextLock = technicianProgressiveLock(failures);
+      await updateTechnicianPinFailureState(db, technician, failures, nextLock);
       return res.status(401).json({ error: 'Tecnico ou PIN invalido', code: 'invalid_credentials' });
     }
+
+    await updateTechnicianPinFailureState(db, technician, 0, null);
 
     const token = generateTechnicianSessionToken();
     const now = new Date();
@@ -3843,6 +3967,12 @@ app.post('/api/technician-auth/login', technicianLoginLimiter, async (req, res) 
     };
     const { data, error } = await db.from('technician_sessions').insert([sessionPayload]).select();
     if (error) throw error;
+    req.auditActorOverride = {
+      actor_id: technician.id || null,
+      actor_email: null,
+      actor_name: technician.nome || null,
+      actor_source: 'technician_pin_login'
+    };
     res.status(201).json({
       token,
       expires_at: expires.toISOString(),
@@ -3949,6 +4079,7 @@ async function sendNeutralAuthEmail(req, res, type) {
 
 app.post('/api/app-auth/recovery', authRecoveryLimiter, (req, res) => sendNeutralAuthEmail(req, res, 'recovery'));
 app.post('/api/app-auth/magic-link', authRecoveryLimiter, (req, res) => sendNeutralAuthEmail(req, res, 'magic_link'));
+app.get('/api/app-auth/options', (_req, res) => res.json({ magic_link_enabled: MAGIC_LINK_ENABLED }));
 
 app.post('/api/app-auth/logout', async (req, res) => {
   try {
@@ -4029,6 +4160,28 @@ function authUserSummary(authUser) {
     auth_invited_at: authUser.invited_at || null
   };
 }
+
+app.get('/api/activity-logs', async (req, res) => {
+  try {
+    const actor = await requireAdmin(req, res);
+    if (!actor) return;
+    const entityId = cleanNullableText(req.query.entity_id, 120);
+    const limit = Math.min(Math.max(parseInt(req.query.limit, 10) || 50, 1), 100);
+    let query = getSupabaseClient().from('activity_logs')
+      .select('id,created_at,actor_id,actor_email,actor_name,actor_source,entity,entity_id,action,method,status_code,payload')
+      .order('created_at', { ascending: false })
+      .limit(limit);
+    if (entityId) query = query.eq('entity_id', entityId).eq('entity', `services/${entityId}`);
+    const { data, error } = await query;
+    if (error) throw error;
+    res.json(data || []);
+  } catch (error) {
+    console.error('[GET /api/activity-logs] Error:', error.message);
+    res.status(error.status || (isMissingRelationError(error) ? 503 : 500)).json({
+      error: isMissingRelationError(error) ? 'Registro de auditoria indisponivel; verifique a migration de activity_logs.' : 'Falha ao consultar auditoria'
+    });
+  }
+});
 
 app.get('/api/app-users', async (req, res) => {
   try {
@@ -4452,6 +4605,8 @@ app.put('/api/services/:id', async (req, res) => {
 
 app.delete('/api/services/:id', async (req, res) => {
   try {
+    const actor = await requireAdmin(req, res);
+    if (!actor) return;
     const db = getSupabaseClient();
     const { data, error } = await db
       .from('services')
@@ -4694,6 +4849,8 @@ app.put('/api/checklists/:id', async (req, res) => {
 
 app.delete('/api/checklists/:id', async (req, res) => {
   try {
+    const actor = await requireAdmin(req, res);
+    if (!actor) return;
     const db = getSupabaseClient();
     const { data, error } = await db
       .from('checklists')
@@ -4710,6 +4867,444 @@ app.delete('/api/checklists/:id', async (req, res) => {
     res.status(500).json({ error: 'Falha ao excluir checklist' });
   }
 });
+
+function performancePeriodInput(value) {
+  const period = String(value || new Date().toISOString().slice(0, 7)).trim();
+  periodBounds(period);
+  return period;
+}
+
+function performanceCycleDate(period) {
+  return `${period}-01`;
+}
+
+function performanceFormulaSnapshot() {
+  return {
+    version: SCORE_CONFIG.version,
+    execution_weight: SCORE_CONFIG.executionWeight,
+    punctuality_weight: SCORE_CONFIG.punctualityWeight,
+    records_weight: SCORE_CONFIG.recordsWeight,
+    quality_weight: SCORE_CONFIG.qualityWeight,
+    punctuality_tolerance_minutes: SCORE_CONFIG.punctualityToleranceMinutes,
+    minimum_eligible_services: SCORE_CONFIG.minimumEligibleServices,
+    eligibility_score: SCORE_CONFIG.eligibilityScore
+  };
+}
+
+function performanceActor(actor = {}) {
+  return {
+    id: String(actor?.appUser?.id || actor?.user?.id || '').trim() || null,
+    name: cleanText(actor?.appUser?.name || actor?.appUser?.email || actor?.user?.email || '', 200) || null
+  };
+}
+
+function performanceCyclePayload(cycle = {}) {
+  return {
+    id: cycle.id,
+    period: String(cycle.period || '').slice(0, 7),
+    mode: cycle.mode,
+    status: cycle.status,
+    formula: cycle.formula || performanceFormulaSnapshot(),
+    submitted_at: cycle.submitted_at || null,
+    submitted_by_name: cycle.submitted_by_name || null,
+    approved_at: cycle.approved_at || null,
+    approved_by_name: cycle.approved_by_name || null,
+    rejection_reason: cycle.rejection_reason || null,
+    reopened_at: cycle.reopened_at || null,
+    reopened_by_name: cycle.reopened_by_name || null,
+    reopen_reason: cycle.reopen_reason || null,
+    created_at: cycle.created_at || null,
+    updated_at: cycle.updated_at || null
+  };
+}
+
+function performanceResultPayload(result = {}, existing = {}) {
+  return {
+    technician_id: result.technician_id,
+    technician_name: result.technician_name,
+    eligible_service_count: result.eligible_service_count,
+    eligible_credit: result.eligible_credit,
+    completed_credit: result.completed_credit,
+    on_time_credit: result.on_time_credit,
+    recorded_credit: result.recorded_credit,
+    execution_score: result.execution_score,
+    punctuality_score: result.punctuality_score,
+    records_score: result.records_score,
+    quality_score: result.quality_score,
+    quality_comment: result.quality_comment,
+    evaluated_by_id: existing.evaluated_by_id || null,
+    evaluated_by_name: existing.evaluated_by_name || null,
+    evaluated_at: existing.evaluated_at || null,
+    automatic_score: result.automatic_score,
+    final_score: result.final_score,
+    has_open_serious_issue: result.has_open_serious_issue,
+    eligible: result.eligible,
+    ineligible_reasons: result.ineligible_reasons,
+    formula_version: result.formula_version,
+    metrics: result.metrics,
+    evidence: result.evidence,
+    updated_at: new Date().toISOString()
+  };
+}
+
+function performanceReasons(row = {}, qualityScore = row.quality_score) {
+  const reasons = [];
+  if (Number(row.eligible_service_count || 0) < SCORE_CONFIG.minimumEligibleServices) reasons.push('minimo_de_5_os_nao_atingido');
+  if (qualityScore === null || qualityScore === undefined || qualityScore === '') reasons.push('qualidade_pendente');
+  const finalScore = Number(row.automatic_score || 0) + Number(qualityScore || 0);
+  if (finalScore < SCORE_CONFIG.eligibilityScore) reasons.push('pontuacao_abaixo_de_85');
+  if (row.has_open_serious_issue === true || String(row.has_open_serious_issue) === 'true') reasons.push('pendencia_operacional_grave');
+  return reasons;
+}
+
+function performanceResultForResponse(row = {}) {
+  return {
+    ...row,
+    eligible_service_count: Number(row.eligible_service_count || 0),
+    eligible_credit: Number(row.eligible_credit || 0),
+    completed_credit: Number(row.completed_credit || 0),
+    on_time_credit: Number(row.on_time_credit || 0),
+    recorded_credit: Number(row.recorded_credit || 0),
+    execution_score: Number(row.execution_score || 0),
+    punctuality_score: Number(row.punctuality_score || 0),
+    records_score: Number(row.records_score || 0),
+    quality_score: row.quality_score === null || row.quality_score === undefined ? null : Number(row.quality_score),
+    automatic_score: Number(row.automatic_score || 0),
+    final_score: Number(row.final_score || 0),
+    eligible: row.eligible === true || String(row.eligible) === 'true',
+    has_open_serious_issue: row.has_open_serious_issue === true || String(row.has_open_serious_issue) === 'true',
+    ineligible_reasons: Array.isArray(row.ineligible_reasons) ? row.ineligible_reasons : []
+  };
+}
+
+async function fetchPerformanceCycle(db, period) {
+  return maybeSingle(
+    db.from('technician_performance_cycles')
+      .select('*')
+      .eq('period', performanceCycleDate(period))
+      .limit(1)
+  );
+}
+
+async function fetchPerformanceResults(db, cycleId) {
+  const { data, error } = await db
+    .from('technician_performance_results')
+    .select('*')
+    .eq('cycle_id', cycleId)
+    .order('final_score', { ascending: false })
+    .limit(1000);
+  if (error) throw error;
+  return data || [];
+}
+
+async function writePerformanceAudit(db, { cycleId, resultId = null, action, reason = null, actor = {}, before = {}, after = {} }) {
+  const { error } = await db.from('technician_performance_audits').insert([{
+    cycle_id: cycleId,
+    result_id: resultId,
+    action,
+    reason: reason || null,
+    actor_id: actor.id || null,
+    actor_name: actor.name || null,
+    before_data: before || {},
+    after_data: after || {}
+  }]).select();
+  if (error) throw error;
+}
+
+async function ensurePerformanceCycle(db, period, actor) {
+  const current = await fetchPerformanceCycle(db, period);
+  if (current) return current;
+  const { data: existingCycles, error: existingError } = await db
+    .from('technician_performance_cycles')
+    .select('id')
+    .limit(1);
+  if (existingError) throw existingError;
+  const now = new Date().toISOString();
+  const payload = {
+    id: crypto.randomUUID(),
+    period: performanceCycleDate(period),
+    mode: existingCycles?.length ? 'official' : 'pilot',
+    status: 'rascunho',
+    formula: performanceFormulaSnapshot(),
+    created_by_id: actor.id,
+    created_by_name: actor.name,
+    created_at: now,
+    updated_at: now
+  };
+  const { data, error } = await db.from('technician_performance_cycles').insert([payload]).select();
+  if (error) throw error;
+  const cycle = data?.[0] || payload;
+  await writePerformanceAudit(db, {
+    cycleId: cycle.id,
+    action: 'cycle_created',
+    actor,
+    after: { period, mode: cycle.mode, status: cycle.status, formula: cycle.formula }
+  });
+  return cycle;
+}
+
+async function refreshPerformanceCycle(db, cycle, period, actor) {
+  if (!['rascunho', 'reaberto'].includes(String(cycle.status || ''))) {
+    const error = new Error('Ciclo congelado; reabra-o antes de recalcular');
+    error.status = 409;
+    error.code = 'performance_cycle_locked';
+    throw error;
+  }
+  const [techniciansResult, servicesResult, eventsResult, existingResults] = await Promise.all([
+    db.from('technicians').select('*').limit(1000),
+    db.from('services').select('*').limit(5000),
+    db.from('technician_events').select('*').limit(5000),
+    fetchPerformanceResults(db, cycle.id)
+  ]);
+  if (techniciansResult.error) throw techniciansResult.error;
+  if (servicesResult.error) throw servicesResult.error;
+  if (eventsResult.error) throw eventsResult.error;
+  const calculated = buildTechnicianPerformance({
+    period,
+    technicians: techniciansResult.data || [],
+    services: servicesResult.data || [],
+    events: eventsResult.data || [],
+    previousResults: existingResults
+  });
+  const existingByTechnician = new Map(existingResults.map(row => [String(row.technician_id), row]));
+  const persisted = [];
+  for (const result of calculated) {
+    const current = existingByTechnician.get(String(result.technician_id)) || {};
+    const payload = performanceResultPayload(result, current);
+    let saved;
+    if (current.id) {
+      const { data, error } = await db.from('technician_performance_results')
+        .update(payload)
+        .eq('id', current.id)
+        .select();
+      if (error) throw error;
+      saved = data?.[0] || { ...current, ...payload };
+    } else {
+      const createPayload = { ...payload, id: crypto.randomUUID(), cycle_id: cycle.id, created_at: new Date().toISOString() };
+      const { data, error } = await db.from('technician_performance_results').insert([createPayload]).select();
+      if (error) throw error;
+      saved = data?.[0] || createPayload;
+    }
+    persisted.push(saved);
+  }
+  const now = new Date().toISOString();
+  const { data: updatedCycles, error: updateError } = await db.from('technician_performance_cycles')
+    .update({ updated_at: now })
+    .eq('id', cycle.id)
+    .select();
+  if (updateError) throw updateError;
+  const updatedCycle = updatedCycles?.[0] || { ...cycle, updated_at: now };
+  await writePerformanceAudit(db, {
+    cycleId: cycle.id,
+    action: 'cycle_refreshed',
+    actor,
+    before: { status: cycle.status },
+    after: { technicians: persisted.length, period, formula_version: SCORE_CONFIG.version }
+  });
+  return { cycle: updatedCycle, results: persisted };
+}
+
+function performanceMissingSchema(error) {
+  return isMissingRelationError(error)
+    || ['42P01', 'PGRST205'].includes(String(error?.code || ''));
+}
+
+function respondPerformanceError(res, error, context) {
+  if (performanceMissingSchema(error)) {
+    return res.status(503).json({
+      error: 'Módulo de premiação ainda não foi habilitado no banco de dados',
+      code: 'performance_migration_required'
+    });
+  }
+  const status = error?.status || error?.statusCode || 500;
+  console.error(`[${context}] Error:`, error?.message || error);
+  return res.status(status).json({
+    error: status >= 500 ? 'Falha ao processar premiação de técnicos' : error.message,
+    code: error?.code || 'technician_performance_failed'
+  });
+}
+
+async function requirePerformanceViewer(req, res) {
+  const technicianAuth = await requireTechnicianForPortal(req, res);
+  if (technicianAuth === false) return { denied: true };
+  if (technicianAuth) return { technicianAuth, actor: null };
+  const actor = await requireAdminOrOperator(req, res);
+  if (!actor) return { denied: true };
+  return { technicianAuth: null, actor };
+}
+
+app.get('/api/technician-performance', async (req, res) => {
+  try {
+    const access = await requirePerformanceViewer(req, res);
+    if (access.denied) return;
+    const period = performancePeriodInput(req.query.period);
+    const db = getSupabaseClient();
+    const cycle = await fetchPerformanceCycle(db, period);
+    if (!cycle) return res.status(404).json({ error: 'Ciclo ainda não foi gerado para este período', code: 'performance_cycle_not_found' });
+    if (access.technicianAuth && !['em_revisao', 'aprovado'].includes(cycle.status)) {
+      return res.json({ cycle: performanceCyclePayload(cycle), published: false, results: [] });
+    }
+    let results = await fetchPerformanceResults(db, cycle.id);
+    if (access.technicianAuth) {
+      results = results.filter(result => String(result.technician_id) === String(access.technicianAuth.technician.id));
+    }
+    let audits = [];
+    if (!access.technicianAuth) {
+      const { data, error } = await db.from('technician_performance_audits')
+        .select('*')
+        .eq('cycle_id', cycle.id)
+        .order('created_at', { ascending: false })
+        .limit(100);
+      if (error) throw error;
+      audits = data || [];
+    }
+    res.json({
+      cycle: performanceCyclePayload(cycle),
+      published: ['em_revisao', 'aprovado'].includes(cycle.status),
+      results: results.map(performanceResultForResponse),
+      audits
+    });
+  } catch (error) {
+    respondPerformanceError(res, error, 'GET /api/technician-performance');
+  }
+});
+
+app.post('/api/technician-performance/cycles/:period/refresh', strictLimiter, async (req, res) => {
+  try {
+    const appActor = await requireAdminOrOperator(req, res);
+    if (!appActor) return;
+    const period = performancePeriodInput(req.params.period);
+    const actor = performanceActor(appActor);
+    const db = getSupabaseClient();
+    const cycle = await ensurePerformanceCycle(db, period, actor);
+    const refreshed = await refreshPerformanceCycle(db, cycle, period, actor);
+    res.json({ cycle: performanceCyclePayload(refreshed.cycle), results: refreshed.results.map(performanceResultForResponse) });
+  } catch (error) {
+    respondPerformanceError(res, error, 'POST /api/technician-performance/cycles/:period/refresh');
+  }
+});
+
+app.put('/api/technician-performance/cycles/:period/results/:technicianId/quality', strictLimiter, async (req, res) => {
+  try {
+    const appActor = await requireAdminOrOperator(req, res);
+    if (!appActor) return;
+    const period = performancePeriodInput(req.params.period);
+    const qualityScore = Number(req.body?.quality_score);
+    const qualityComment = cleanText(req.body?.quality_comment, 2000) || null;
+    if (!Number.isInteger(qualityScore) || qualityScore < 0 || qualityScore > SCORE_CONFIG.qualityWeight) {
+      return res.status(400).json({ error: 'A nota de qualidade deve ser um número inteiro entre 0 e 15', code: 'invalid_quality_score' });
+    }
+    if (qualityScore < SCORE_CONFIG.qualityWeight && !qualityComment) {
+      return res.status(400).json({ error: 'Justifique uma nota de qualidade menor que 15', code: 'quality_reason_required' });
+    }
+    const actor = performanceActor(appActor);
+    const db = getSupabaseClient();
+    const cycle = await fetchPerformanceCycle(db, period);
+    if (!cycle) return res.status(404).json({ error: 'Ciclo não encontrado', code: 'performance_cycle_not_found' });
+    if (!['rascunho', 'reaberto'].includes(cycle.status)) return res.status(409).json({ error: 'A qualidade só pode ser alterada em ciclo aberto', code: 'performance_cycle_locked' });
+    const current = await maybeSingle(db.from('technician_performance_results').select('*')
+      .eq('cycle_id', cycle.id).eq('technician_id', req.params.technicianId).limit(1));
+    if (!current) return res.status(404).json({ error: 'Resultado do técnico não encontrado', code: 'performance_result_not_found' });
+    const reasons = performanceReasons(current, qualityScore);
+    const finalScore = Number((Number(current.automatic_score || 0) + qualityScore).toFixed(2));
+    const payload = {
+      quality_score: qualityScore,
+      quality_comment: qualityComment,
+      evaluated_by_id: actor.id,
+      evaluated_by_name: actor.name,
+      evaluated_at: new Date().toISOString(),
+      final_score: finalScore,
+      eligible: reasons.length === 0,
+      ineligible_reasons: reasons,
+      updated_at: new Date().toISOString()
+    };
+    const { data, error } = await db.from('technician_performance_results').update(payload).eq('id', current.id).select();
+    if (error) throw error;
+    const updated = data?.[0] || { ...current, ...payload };
+    await writePerformanceAudit(db, {
+      cycleId: cycle.id,
+      resultId: current.id,
+      action: 'quality_evaluated',
+      reason: qualityComment,
+      actor,
+      before: { quality_score: current.quality_score, quality_comment: current.quality_comment, final_score: current.final_score },
+      after: { quality_score: qualityScore, quality_comment: qualityComment, final_score: finalScore, eligible: updated.eligible }
+    });
+    res.json(performanceResultForResponse(updated));
+  } catch (error) {
+    respondPerformanceError(res, error, 'PUT /api/technician-performance/cycles/:period/results/:technicianId/quality');
+  }
+});
+
+app.post('/api/technician-performance/cycles/:period/submit', strictLimiter, async (req, res) => {
+  try {
+    const appActor = await requireAdminOrOperator(req, res);
+    if (!appActor) return;
+    const period = performancePeriodInput(req.params.period);
+    const actor = performanceActor(appActor);
+    const db = getSupabaseClient();
+    const cycle = await fetchPerformanceCycle(db, period);
+    if (!cycle) return res.status(404).json({ error: 'Ciclo não encontrado', code: 'performance_cycle_not_found' });
+    if (!['rascunho', 'reaberto'].includes(cycle.status)) return res.status(409).json({ error: 'Ciclo não está aberto para envio', code: 'performance_cycle_locked' });
+    const results = await fetchPerformanceResults(db, cycle.id);
+    if (!results.length) return res.status(409).json({ error: 'Gere a prévia antes de enviar o ciclo', code: 'performance_results_missing' });
+    const pending = results.filter(item => item.quality_score === null || item.quality_score === undefined);
+    if (pending.length) return res.status(409).json({ error: 'Avalie a qualidade de todos os técnicos antes de enviar', code: 'performance_quality_pending', technician_ids: pending.map(item => item.technician_id) });
+    const now = new Date().toISOString();
+    const payload = { status: 'em_revisao', submitted_at: now, submitted_by_id: actor.id, submitted_by_name: actor.name, updated_at: now };
+    const { data, error } = await db.from('technician_performance_cycles').update(payload).eq('id', cycle.id).select();
+    if (error) throw error;
+    const updated = data?.[0] || { ...cycle, ...payload };
+    await writePerformanceAudit(db, { cycleId: cycle.id, action: 'cycle_submitted', actor, before: { status: cycle.status }, after: { status: 'em_revisao' } });
+    res.json({ cycle: performanceCyclePayload(updated) });
+  } catch (error) {
+    respondPerformanceError(res, error, 'POST /api/technician-performance/cycles/:period/submit');
+  }
+});
+
+async function updatePerformanceCycleDecision(req, res, decision) {
+  try {
+    const appActor = await requireAdmin(req, res);
+    if (!appActor) return;
+    const period = performancePeriodInput(req.params.period);
+    const reason = cleanText(req.body?.reason, 2000);
+    if (!reason || reason.length < 3) return res.status(400).json({ error: 'Informe uma justificativa com pelo menos 3 caracteres', code: 'performance_reason_required' });
+    const actor = performanceActor(appActor);
+    const db = getSupabaseClient();
+    const cycle = await fetchPerformanceCycle(db, period);
+    if (!cycle) return res.status(404).json({ error: 'Ciclo não encontrado', code: 'performance_cycle_not_found' });
+    const allowed = decision === 'approve'
+      ? ['em_revisao']
+      : decision === 'reject'
+        ? ['em_revisao']
+        : ['em_revisao', 'aprovado', 'rejeitado'];
+    if (!allowed.includes(cycle.status)) return res.status(409).json({ error: 'Transição de ciclo inválida', code: 'performance_cycle_transition_invalid' });
+    const now = new Date().toISOString();
+    const payload = decision === 'approve'
+      ? { status: 'aprovado', approved_at: now, approved_by_id: actor.id, approved_by_name: actor.name, rejection_reason: null, updated_at: now }
+      : decision === 'reject'
+        ? { status: 'rejeitado', rejection_reason: reason, updated_at: now }
+        : { status: 'reaberto', reopened_at: now, reopened_by_id: actor.id, reopened_by_name: actor.name, reopen_reason: reason, updated_at: now };
+    const { data, error } = await db.from('technician_performance_cycles').update(payload).eq('id', cycle.id).select();
+    if (error) throw error;
+    const updated = data?.[0] || { ...cycle, ...payload };
+    await writePerformanceAudit(db, {
+      cycleId: cycle.id,
+      action: decision === 'approve' ? 'cycle_approved' : decision === 'reject' ? 'cycle_rejected' : 'cycle_reopened',
+      reason,
+      actor,
+      before: { status: cycle.status },
+      after: { status: updated.status }
+    });
+    res.json({ cycle: performanceCyclePayload(updated) });
+  } catch (error) {
+    respondPerformanceError(res, error, `POST /api/technician-performance/cycles/:period/${decision}`);
+  }
+}
+
+app.post('/api/technician-performance/cycles/:period/approve', strictLimiter, (req, res) => updatePerformanceCycleDecision(req, res, 'approve'));
+app.post('/api/technician-performance/cycles/:period/reject', strictLimiter, (req, res) => updatePerformanceCycleDecision(req, res, 'reject'));
+app.post('/api/technician-performance/cycles/:period/reopen', strictLimiter, (req, res) => updatePerformanceCycleDecision(req, res, 'reopen'));
 
 app.get('/api/technician-events', async (req, res) => {
   try {
@@ -4751,6 +5346,7 @@ app.post('/api/technician-events', async (req, res) => {
           return res.status(403).json({ code: 'technician_service_forbidden', error: 'Este servico nao pertence ao tecnico logado' });
         }
       }
+      payload.technician_id = technicianAuth.technician.id;
       payload.tecnico = technicianAuth.technician.nome || payload.tecnico;
       payload.equipe = payload.equipe || technicianAuth.technician.nome || payload.tecnico;
     }
@@ -4883,7 +5479,14 @@ app.get('/api/technicians', async (req, res) => {
 
     const { data, error } = await query;
     if (error) throw error;
-    res.json(data || []);
+    if (req.publicApiAccess) {
+      return res.json((data || []).map(item => ({
+        id: item.id,
+        nome: item.nome,
+        portal_login_enabled: item.portal_login_enabled === true
+      })));
+    }
+    res.json((data || []).map(publicTechnician));
   } catch (error) {
     console.error('[GET /api/technicians] Error:', error.message);
     res.status(500).json({ error: 'Falha ao buscar tecnicos' });
@@ -4925,6 +5528,8 @@ app.put('/api/technicians/:id', strictLimiter, async (req, res) => {
 
 app.delete('/api/technicians/:id', strictLimiter, async (req, res) => {
   try {
+    const actor = await requireAdmin(req, res);
+    if (!actor) return;
     const db = getSupabaseClient();
     const technicianId = req.params.id;
     const before = await maybeSingle(db.from('technicians').select('*').eq('id', technicianId));
@@ -5045,6 +5650,8 @@ app.put('/api/inventory/products/:id', strictLimiter, async (req, res) => {
 
 app.delete('/api/inventory/products/:id', strictLimiter, async (req, res) => {
   try {
+    const actor = await requireAdmin(req, res);
+    if (!actor) return;
     const db = getSupabaseClient();
     const { data, error } = await db.from('inventory_products').delete().eq('id', req.params.id).select();
     if (error) throw error;
@@ -5216,6 +5823,15 @@ app.get('/api/veiculos', async (req, res) => {
     if (req.query.ativo !== undefined) query = query.eq('ativo', cleanBoolean(req.query.ativo, true));
     const { data, error } = await query;
     if (error) throw error;
+    if (req.apiTechnicianAuth) {
+      return res.json((data || []).map(vehicle => ({
+        id: vehicle.id,
+        nome: vehicle.nome,
+        placa: vehicle.placa || null,
+        ativo: vehicle.ativo !== false,
+        status: vehicle.status || null
+      })));
+    }
     res.json((data || []).map(addVehicleComputedFields));
   } catch (error) {
     console.error('[GET /api/veiculos] Error:', error.message);
@@ -5368,6 +5984,8 @@ app.put('/api/veiculos/documentos/:documento_id', strictLimiter, async (req, res
 
 app.delete('/api/veiculos/documentos/:documento_id', strictLimiter, async (req, res) => {
   try {
+    const actor = await requireAdmin(req, res);
+    if (!actor) return;
     const db = getSupabaseClient();
     const { data, error } = await db.from('veiculo_documentos').delete().eq('id', req.params.documento_id).select();
     if (error) throw error;
@@ -5455,6 +6073,8 @@ app.post('/api/veiculos/manutencoes/:manutencao_id/marcar-realizada', strictLimi
 
 app.delete('/api/veiculos/manutencoes/:manutencao_id', strictLimiter, async (req, res) => {
   try {
+    const actor = await requireAdmin(req, res);
+    if (!actor) return;
     const db = getSupabaseClient();
     const { data, error } = await db.from('veiculo_manutencoes').delete().eq('id', req.params.manutencao_id).select();
     if (error) throw error;
@@ -5585,6 +6205,8 @@ app.put('/api/service-types/:id', strictLimiter, async (req, res) => {
 
 app.delete('/api/service-types/:id', strictLimiter, async (req, res) => {
   try {
+    const actor = await requireAdmin(req, res);
+    if (!actor) return;
     const { id } = req.params;
     const { error } = await supabase.from('service_types').delete().eq('id', id);
     if (error) throw error;
@@ -7239,6 +7861,71 @@ app.get('/api/evolution/status', async (req, res) => {
       state: matchedInstance?.state || '',
       error: error.message,
       details: error.payload || null
+    });
+  }
+});
+
+function normalizeCustomerReminderWrite(input = {}) {
+  const payload = {
+    service_id: cleanText(input.service_id, 120),
+    customer_id: cleanNullableText(input.customer_id, 120),
+    tipo: cleanText(input.tipo, 80),
+    canal: cleanText(input.canal || 'evolution_api', 80),
+    status: cleanText(input.status || 'pendente', 80),
+    destino: cleanNullableText(input.destino, 40),
+    mensagem: cleanNullableText(input.mensagem, 5000),
+    operador: cleanNullableText(input.operador, 200),
+    origem_contato: cleanNullableText(input.origem_contato, 100),
+    erro: cleanNullableText(input.erro, 1000),
+    metadata: input.metadata && typeof input.metadata === 'object' && !Array.isArray(input.metadata)
+      ? buildAuditPayload(input.metadata)
+      : {},
+    updated_at: new Date().toISOString()
+  };
+  ['aberto_em', 'enviado_em'].forEach(key => {
+    if (input[key] !== undefined) payload[key] = cleanNullableText(input[key], 80);
+  });
+  if (!payload.service_id || !payload.tipo || !payload.canal) {
+    const error = new Error('service_id, tipo e canal sao obrigatorios');
+    error.status = 400;
+    throw error;
+  }
+  return payload;
+}
+
+app.get('/api/customer-reminders', async (req, res) => {
+  try {
+    const serviceIds = String(req.query.service_ids || '')
+      .split(',')
+      .map(value => value.trim())
+      .filter(Boolean)
+      .slice(0, 500);
+    if (!serviceIds.length) return res.json([]);
+    const { data, error } = await getSupabaseClient()
+      .from('customer_reminders')
+      .select('*')
+      .in('service_id', serviceIds);
+    if (error) throw error;
+    res.json(data || []);
+  } catch (error) {
+    console.error('[GET /api/customer-reminders] Error:', error.message);
+    res.status(500).json({ error: 'Falha ao buscar lembretes de clientes' });
+  }
+});
+
+app.post('/api/customer-reminders', strictLimiter, async (req, res) => {
+  try {
+    const payload = normalizeCustomerReminderWrite(req.body || {});
+    const { data, error } = await getSupabaseClient()
+      .from('customer_reminders')
+      .upsert([payload], { onConflict: 'service_id,tipo,canal' })
+      .select();
+    if (error) throw error;
+    res.status(200).json(data?.[0] || payload);
+  } catch (error) {
+    console.error('[POST /api/customer-reminders] Error:', error.message);
+    res.status(error.status || 500).json({
+      error: error.status ? error.message : 'Falha ao registrar lembrete de cliente'
     });
   }
 });

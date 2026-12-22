@@ -7,8 +7,8 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="Portal Tecnico">
-  <title>Portal do Tecnico - Letec Log</title>
+  <meta name="apple-mobile-web-app-title" content="Portal Técnico">
+  <title>Portal do Técnico - LetecLog</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" type="image/png" href="/assets/portal-icon-192.png">
   <link rel="apple-touch-icon" href="/assets/portal-icon-192.png">
@@ -744,20 +744,19 @@
 
   <div class="auth-gate open" id="auth-gate">
     <form class="auth-card" id="tech-login-form" onsubmit="event.preventDefault(); loginTechnician();">
-      <div class="brand-kicker">Letec Log</div>
+      <div class="brand-kicker">LetecLog</div>
       <div class="auth-title">Entrar no Portal</div>
-      <div class="auth-sub">Use seu acesso individual. A agenda exibida sera somente a vinculada ao seu tecnico.</div>
+      <div class="auth-sub">Use seu acesso individual. A agenda exibida será somente a vinculada ao seu técnico.</div>
       <div class="field">
-        <label for="tech-login-id">Tecnico</label>
-        <select id="tech-login-id" required>
-          <option value="">Carregando tecnicos...</option>
-        </select>
+        <label for="tech-login-identifier">Telefone ou código de acesso</label>
+        <input id="tech-login-identifier" type="text" inputmode="text" autocomplete="username" maxlength="160" placeholder="Telefone cadastrado ou código" required>
       </div>
       <div class="field">
-        <label for="tech-login-pin">PIN de 6 digitos</label>
+        <label for="tech-login-pin">PIN de 6 dígitos</label>
         <input id="tech-login-pin" type="password" inputmode="numeric" autocomplete="current-password" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required oninput="this.value=this.value.replace(/[^0-9]/g,'').slice(0,6)">
       </div>
       <button class="primary" id="tech-login-btn" type="submit">Entrar</button>
+      <button class="secondary" type="button" onclick="requestTechnicianPinHelp()">Esqueci meu PIN / pedir ajuda</button>
       <div class="auth-error" id="tech-login-error"></div>
     </form>
   </div>
@@ -766,9 +765,9 @@
     <header class="hero">
       <div class="brand-row">
         <div>
-          <div class="brand-kicker">Letec Log</div>
-          <h1>Portal do Tecnico</h1>
-          <p class="subtitle">Servicos, execucao e checklist do dia.</p>
+          <div class="brand-kicker">LetecLog</div>
+          <h1>Portal do Técnico</h1>
+          <p class="subtitle">Serviços, execução e checklist do dia.</p>
         </div>
         <div class="header-actions">
           <button class="install-app-btn" id="install-app-btn" type="button" onclick="installPortalApp()">Instalar</button>
@@ -782,14 +781,14 @@
       <div class="profile-card">
         <div class="profile-main">
           <div>
-            <div class="tech-name" id="tech-name">Tecnico</div>
+            <div class="tech-name" id="tech-name">Técnico</div>
             <div class="date-text" id="date-text">Hoje</div>
           </div>
           <span class="vehicle-chip" id="vehicle-chip">Veiculo</span>
         </div>
         <div class="summary-grid">
           <div class="metric blue"><strong id="m-agendados">0</strong><span>Agendados</span></div>
-          <div class="metric warn"><strong id="m-execucao">0</strong><span>Em execucao</span></div>
+          <div class="metric warn"><strong id="m-execucao">0</strong><span>Em execução</span></div>
           <div class="metric ok"><strong id="m-finalizados">0</strong><span>Finalizados</span></div>
           <div class="metric"><strong id="m-pendentes">0</strong><span>Pendentes</span></div>
         </div>
@@ -812,13 +811,13 @@
           <div class="section-title">Hoje</div>
           <div class="section-sub">Proximo atendimento, roteiro completo e acoes rapidas.</div>
         </div>
-        <div id="services-list" class="service-list"><div class="loading">Carregando servicos...</div></div>
+        <div id="services-list" class="service-list"><div class="loading">Carregando serviços...</div></div>
       </section>
 
       <section class="section" id="section-semana">
         <div class="section-head">
           <div class="section-title">Semana</div>
-          <div class="section-sub">Agenda semanal do tecnico individual quando o link usa tecnicoId.</div>
+          <div class="section-sub">Agenda semanal do técnico individual quando o link usa técnicoId.</div>
         </div>
         <div id="week-list" class="week-days"></div>
         <div id="week-services" class="service-list" style="margin-top:12px"></div>
@@ -1005,7 +1004,7 @@
         </div>
         <div class="field" id="service-problem-field" style="display:none;margin-top:12px;margin-bottom:0">
           <label for="service-problem-text">Descreva o problema encontrado</label>
-          <textarea id="service-problem-text" placeholder="Explique o que impediu ou afetou a execucao"></textarea>
+          <textarea id="service-problem-text" placeholder="Explique o que impediu ou afetou a execução"></textarea>
         </div>
         <div class="meta" style="margin-top:12px">Se tirou fotos do servico, envie no grupo do WhatsApp. Se houve problema no veiculo/equipamento, registre em Ocorrencias do checklist.</div>
       </div>
@@ -1159,7 +1158,7 @@
 
     const portal = {
       tecnicoId: effectiveContext.tecnicoId || '',
-      tecnico: effectiveContext.tecnico || 'Tecnico',
+      tecnico: effectiveContext.tecnico || 'Técnico',
       data: params.get('data') || todayIso,
       veiculo: effectiveContext.veiculo || '',
       equipe: effectiveContext.equipe || '',
@@ -1252,7 +1251,7 @@
 
     function titleFromSlug(value) {
       const raw = String(value || '').replace(/[-_]+/g, ' ').trim();
-      if (!raw) return 'Tecnico';
+      if (!raw) return 'Técnico';
       return raw.split(/\s+/).map(part => part ? part[0].toUpperCase() + part.slice(1).toLowerCase() : '').join(' ');
     }
 
@@ -1484,21 +1483,6 @@
       document.getElementById('auth-gate')?.classList.toggle('open', open);
     }
 
-    async function loadTechnicianLoginOptions() {
-      const select = document.getElementById('tech-login-id');
-      if (!select) return;
-      try {
-        const items = await requestBackendJson('/api/technicians?active=true', { skipAuth: true });
-        const selected = portal.tecnicoId || '';
-        select.innerHTML = '<option value="">Selecione seu nome</option>' + (items || []).map(t => {
-          const isSelected = selected && String(t.id) === String(selected);
-          return `<option value="${escapeHtml(String(t.id))}" ${isSelected ? 'selected' : ''}>${escapeHtml(t.nome || t.id)}</option>`;
-        }).join('');
-      } catch(e) {
-        select.innerHTML = '<option value="">Nao foi possivel carregar</option>';
-      }
-    }
-
     async function validateTechSession() {
       const session = loadTechSession();
       if (!session?.token) return false;
@@ -1521,7 +1505,7 @@
     }
 
     async function loginTechnician() {
-      const technicianId = document.getElementById('tech-login-id')?.value || '';
+      const identifier = document.getElementById('tech-login-identifier')?.value.trim() || '';
       const pin = document.getElementById('tech-login-pin')?.value || '';
       const btn = document.getElementById('tech-login-btn');
       const errorBox = document.getElementById('tech-login-error');
@@ -1529,8 +1513,8 @@
         errorBox.textContent = '';
         errorBox.style.color = '';
       }
-      if (!technicianId || !/^\d{6}$/.test(pin)) {
-        if (errorBox) errorBox.textContent = 'Selecione o tecnico e informe o PIN de 6 digitos.';
+      if (!identifier || !/^\d{6}$/.test(pin)) {
+        if (errorBox) errorBox.textContent = 'Informe o telefone ou código e o PIN de 6 dígitos.';
         return;
       }
       try {
@@ -1538,10 +1522,10 @@
         const payload = await requestBackendJson('/api/technician-auth/login', {
           method: 'POST',
           skipAuth: true,
-          body: JSON.stringify({ technician_id: technicianId, pin })
+          body: JSON.stringify({ identifier, pin })
         });
         saveTechSession({ token: payload.token, expires_at: payload.expires_at, technician: payload.technician });
-        portal.tecnicoId = payload.technician?.id || technicianId;
+        portal.tecnicoId = payload.technician?.id || '';
         portal.tecnico = payload.technician?.nome || portal.tecnico;
         state.matchedTech = payload.technician || null;
         showAuthGate(false);
@@ -1552,6 +1536,18 @@
       } finally {
         if (btn) { btn.disabled = false; btn.textContent = 'Entrar'; }
       }
+    }
+
+    function requestTechnicianPinHelp() {
+      const support = String(portal.suporte || localStorage.getItem('letec_suporte_whatsapp') || '').replace(/\D/g, '');
+      if (!support) {
+        const errorBox = document.getElementById('tech-login-error');
+        if (errorBox) errorBox.textContent = 'WhatsApp de suporte não configurado. Peça o PIN ao administrador.';
+        return;
+      }
+      const target = support.startsWith('55') ? support : `55${support}`;
+      const message = `Olá, preciso de ajuda para recuperar meu PIN do Portal do Técnico.\nCódigo/telefone: ${document.getElementById('tech-login-identifier')?.value.trim() || 'não informado'}`;
+      window.open(`https://wa.me/${target}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
     }
 
     function resetChangePinForm() {
@@ -1584,8 +1580,8 @@
         if (errorBox) errorBox.textContent = message;
       };
       setError('');
-      if (!/^\d{6}$/.test(currentPin)) return setError('Informe o PIN atual com 6 digitos.');
-      if (!/^\d{6}$/.test(newPin)) return setError('O novo PIN deve ter 6 digitos.');
+      if (!/^\d{6}$/.test(currentPin)) return setError('Informe o PIN atual com 6 dígitos.');
+      if (!/^\d{6}$/.test(newPin)) return setError('O novo PIN deve ter 6 dígitos.');
       if (newPin !== confirmPin) return setError('A confirmacao do PIN nao confere.');
       if (newPin === currentPin) return setError('Escolha um PIN diferente do atual.');
       try {
@@ -2016,7 +2012,6 @@
 
     async function loadData() {
       if (!state.auth?.token && !(await validateTechSession())) {
-        await loadTechnicianLoginOptions();
         renderAll();
         return;
       }
@@ -2540,7 +2535,7 @@
       const selected = sortServicesByTime(state.weekServicesByDate?.[state.selectedWeekDate] || []);
       weekServices.innerHTML = selected.length
         ? selected.map((s, idx) => renderRouteItem(s, idx + 1)).join('')
-        : '<div class="empty">Nenhum servico para este tecnico neste dia.</div>';
+        : '<div class="empty">Nenhum serviço para este técnico neste dia.</div>';
     }
 
     function selectWeekDate(date) {
@@ -2555,7 +2550,7 @@
       const vehicle = portalVehicleForDay() || 'Veiculo nao informado';
       box.innerHTML = `
         <div class="step-title">Dados da equipe</div>
-        <div class="meta">Tecnico: ${escapeHtml(portalDisplayName())}</div>
+        <div class="meta">Técnico: ${escapeHtml(portalDisplayName())}</div>
         <div class="meta">Equipe de hoje: ${escapeHtml(team)}</div>
         <div class="meta">Veiculo: ${escapeHtml(vehicle)}</div>
         <div class="meta">Data: ${escapeHtml(formatDateLabel(portal.data))}</div>
@@ -2605,8 +2600,8 @@
       const gps = await getGps();
       const active = state.services.find(s => ['em_deslocamento','cheguei','em_execucao'].includes(execStatus(s))) || state.services[0] || null;
       const location = gps ? `\nLocalizacao: https://maps.google.com/?q=${encodeURIComponent(`${gps.lat},${gps.lng}`)}` : '';
-      const msg = `${reason} - Portal do Tecnico
-Tecnico/equipe: ${portalDisplayName()}
+      const msg = `${reason} - Portal do Técnico
+Técnico/equipe: ${portalDisplayName()}
 Data: ${portal.data}
 Servico: ${active ? `${active.cliente || 'Cliente'} - ${active.endereco || 'sem endereco'}` : 'sem servico selecionado'}
 Status: ${active ? statusLabel(execStatus(active)) : 'sem status'}
