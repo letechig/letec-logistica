@@ -243,6 +243,17 @@ test('portal tecnico exige sessao e filtra agenda por tecnico logado', async () 
     assert.equal(response.status, 200);
     const rows = await response.json();
     assert.deepEqual(rows.map(row => row.id).sort(), [10, 12]);
+
+    const customerHistory = await fetch(
+      `${baseUrl}/api/customers/1/addresses/addr-1/service-history`,
+      {
+        headers: {
+          'X-Portal-Client': 'technician-portal',
+          Authorization: `Bearer ${auth.token}`
+        }
+      }
+    );
+    assert.equal(customerHistory.status, 403);
   });
 });
 

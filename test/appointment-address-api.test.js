@@ -16,6 +16,8 @@ function makeState() {
       { id: 'addr-1', customer_id: 1, ativo: true, is_primary: true, cep: '01001000', rua: 'Rua A', numero: '99', bairro: 'Centro', cidade: 'Sao Paulo', uf: 'SP', endereco: 'Rua A, 99 - Centro - Sao Paulo / SP', endereco_completo: 'Rua A, 99 - Centro - Sao Paulo / SP' }
     ],
     customer_contacts: [],
+    technicians: [],
+    technician_events: [],
     customer_aliases: [],
     activity_logs: []
   };
@@ -145,5 +147,117 @@ test('GET /api/services inclui telefone do contato ativo do cliente', async () =
     assert.equal(response.status, 200);
     const [service] = await response.json();
     assert.equal(service.telefone_cliente, '5511988887777');
+  });
+});
+
+test('GET historico da unidade filtra vinculo explicito e prioriza finalizacao confirmada do mesmo servico', async () => {
+  await withServer(async (baseUrl, state) => {
+    state.customer_addresses.push({
+      id: 'addr-2',
+      customer_id: 1,
+      ativo: true,
+      is_primary: false,
+      endereco: 'Rua B, 10'
+    });
+    state.technicians.push(
+      { id: 'tec-1', nome: 'Joao', ativo: true },
+      { id: 'tec-2', nome: 'Maria', ativo: true }
+    );
+    state.services.push(
+      {
+        id: 201,
+        cliente_id: 1,
+        customer_address_id: 'addr-1',
+        date: new Date().toISOString().slice(0, 10),
+        status: 'executado',
+        exec_status: 'finalizado',
+        tiposervico: 'Desinsetizacao',
+        tecnicos_ids: ['tec-2']
+      },
+      {
+        id: 202,
+        cliente_id: 1,
+        customer_address_id: 'addr-1',
+        date: new Date().toISOString().slice(0, 10),
+        status: 'executado',
+        exec_status: 'finalizado',
+        tiposervico: 'Desinsetizacao',
+        tecnicos_ids: ['tec-2']
+      },
+      {
+        id: 203,
+        cliente_id: 1,
+        customer_address_id: 'addr-2',
+        date: new Date().toISOString().slice(0, 10),
+        status: 'executado',
+        exec_status: 'finalizado',
+        tiposervico: 'Desinsetizacao',
+        tecnicos_ids: ['tec-2']
+      },
+      {
+        id: 204,
+        cliente_id: 1,
+        customer_address_id: 'addr-1',
+        date: new Date().toISOString().slice(0, 10),
+        status: 'cancelado',
+        exec_status: 'cancelado',
+        tiposervico: 'Desinsetizacao',
+        tecnicos_ids: ['tec-2']
+      }
+    );
+    state.technician_events.push(
+      { id: 1, service_id: 201, tipo: 'finalizacao', technician_id: 'tec-1', tecnico: 'Joao' },
+      { id: 2, service_id: 203, tipo: 'finalizacao', technician_id: 'tec-2', tecnico: 'Maria' }
+    );
+
+    const response = await fetch(
+      `${baseUrl}/api/customers/1/addresses/addr-1/service-history?tipo=Desinsetizacao`
+    );
+
+    assert.equal(response.status, 200);
+    const payload = await response.json();
+    assert.deepEqual(payload.services.map(service => service.id), [201, 202, 204]);
+    assert.equal(payload.services[0].history_technicians[0].source, 'confirmed');
+    assert.equal(payload.services[1].history_technicians[0].source, 'assigned');
+    assert.equal(payload.suggestion.technician_id, 'tec-1');
+    assert.equal(payload.suggestion.source, 'confirmed');
+    assert.equal(payload.suggestion.same_service_type, true);
+  });
+});
+
+test('GET historico da unidade usa equipe atribuida como evidencia secundaria e valida pertencimento', async () => {
+  await withServer(async (baseUrl, state) => {
+    state.technicians.push({ id: 'tec-1', nome: 'Joao', ativo: true });
+    state.services.push({
+      id: 301,
+      cliente_id: 1,
+      customer_address_id: 'addr-1',
+      date: new Date().toISOString().slice(0, 10),
+      status: 'executado',
+      exec_status: 'finalizado',
+      tiposervico: 'Desratizacao',
+      tecnicos_ids: ['tec-1']
+    }, {
+      id: 302,
+      cliente_id: 1,
+      customer_address_id: 'addr-1',
+      date: new Date().toISOString().slice(0, 10),
+      status: 'problema',
+      exec_status: 'problema',
+      tiposervico: 'Desinsetizacao',
+      tecnicos_ids: ['tec-1']
+    });
+
+    const response = await fetch(
+      `${baseUrl}/api/customers/1/addresses/addr-1/service-history?tipo=Desinsetizacao`
+    );
+    const payload = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(payload.suggestion.technician_id, 'tec-1');
+    assert.equal(payload.suggestion.source, 'assigned');
+    assert.equal(payload.suggestion.same_service_type, false);
+
+    const mismatch = await fetch(`${baseUrl}/api/customers/2/addresses/addr-1/service-history`);
+    assert.equal(mismatch.status, 404);
   });
 });

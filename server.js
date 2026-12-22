@@ -7524,6 +7524,237 @@ app.get('/api/customers/:id/addresses', async (req, res) => {
   }
 });
 
+function serviceHistoryDate(service = {}) {
+  const raw = service.fim_hora || service.date || service.data;
+  const date = String(raw || '').slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '';
+}
+
+function serviceHistoryTypeKeys(service = {}) {
+  let types = service.tipos;
+  if (typeof types === 'string') {
+    try { types = JSON.parse(types); } catch { types = [types]; }
+  }
+  if (!Array.isArray(types) || !types.length) {
+    types = [service.tiposervico || service.tipo_servico || service.tipoServico || service.sc || ''];
+  }
+  return [...new Set(types
+    .flatMap(value => String(value || '').split(/[+,|]/))
+    .map(normalizeLooseText)
+    .filter(Boolean))];
+}
+
+function isCompletedServiceHistoryRecord(service = {}) {
+  const executionStatus = normalizeLooseText(service.exec_status);
+  const serviceStatus = normalizeLooseText(service.status);
+  const excluded = ['CANCELADO', 'REAGENDADO', 'PROBLEMA'];
+  if (excluded.includes(executionStatus) || excluded.includes(serviceStatus)) return false;
+  return ['FINALIZADO', 'EXECUTADO'].includes(executionStatus)
+    || ['FINALIZADO', 'EXECUTADO'].includes(serviceStatus);
+}
+
+function serviceHistoryAssignedTechnicianIds(service = {}, technicians = []) {
+  let ids = service.tecnicos_ids;
+  if (typeof ids === 'string') {
+    try { ids = JSON.parse(ids); } catch { ids = cleanArray(ids); }
+  }
+  if (Array.isArray(ids)) {
+    const directIds = [...new Set(ids.map(value => String(value || '').trim()).filter(Boolean))];
+    if (directIds.length) return directIds;
+  }
+
+  const teamNames = String(service.equipe || service.eq || '')
+    .split(/[\/,+&|]/)
+    .map(normalizeLooseText)
+    .filter(Boolean);
+  return technicians
+    .filter(technician => teamNames.includes(normalizeLooseText(technician.nome)))
+    .map(technician => String(technician.id));
+}
+
+function buildServiceHistoryRecommendation(services = [], requestedTypes = []) {
+  const visits = services
+    .filter(isCompletedServiceHistoryRecord)
+    .flatMap(service => (service.history_technicians || [])
+      .filter(technician => technician.id && technician.active)
+      .map(technician => ({
+        ...technician,
+        types: serviceHistoryTypeKeys(service),
+        date: serviceHistoryDate(service)
+      })));
+
+  if (!visits.length) return null;
+  const matchingTypeVisits = requestedTypes.length
+    ? visits.filter(visit => visit.types.some(type => requestedTypes.includes(type)))
+    : [];
+  const hasTypeMatch = matchingTypeVisits.length > 0;
+  const scopedVisits = hasTypeMatch ? matchingTypeVisits : visits;
+  const verifiedVisits = scopedVisits.filter(visit => visit.source === 'confirmed');
+  const selectedVisits = verifiedVisits.length
+    ? verifiedVisits
+    : scopedVisits.filter(visit => visit.source === 'assigned');
+  if (!selectedVisits.length) return null;
+
+  const now = Date.now();
+  const recentCutoff = now - (365 * 24 * 60 * 60 * 1000);
+  const byTechnician = new Map();
+  selectedVisits.forEach(visit => {
+    const key = String(visit.id);
+    if (!byTechnician.has(key)) {
+      byTechnician.set(key, {
+        id: key,
+        nome: visit.nome,
+        total: 0,
+        recent: 0,
+        lastDate: ''
+      });
+    }
+    const candidate = byTechnician.get(key);
+    candidate.total += 1;
+    const timestamp = visit.date ? Date.parse(`${visit.date}T12:00:00`) : NaN;
+    if (Number.isFinite(timestamp) && timestamp >= recentCutoff && timestamp <= now) candidate.recent += 1;
+    if (visit.date > candidate.lastDate) candidate.lastDate = visit.date;
+  });
+
+  const [recommended] = [...byTechnician.values()]
+    .sort((a, b) => b.recent - a.recent
+      || b.total - a.total
+      || b.lastDate.localeCompare(a.lastDate)
+      || a.nome.localeCompare(b.nome, 'pt-BR'));
+  if (!recommended) return null;
+
+  return {
+    technician_id: recommended.id,
+    technician_name: recommended.nome,
+    source: verifiedVisits.length ? 'confirmed' : 'assigned',
+    same_service_type: hasTypeMatch,
+    recent_service_count: recommended.recent,
+    total_service_count: recommended.total,
+    last_service_date: recommended.lastDate || null
+  };
+}
+
+app.get('/api/customers/:id/addresses/:addressId/service-history', async (req, res) => {
+  try {
+    const db = getSupabaseClient();
+    const technicianAuth = await requireTechnicianForPortal(req, res);
+    if (technicianAuth === false) return;
+    if (technicianAuth) {
+      return res.status(403).json({ error: 'Historico da unidade indisponivel no portal tecnico' });
+    }
+
+    const customerId = Number(req.params.id);
+    const rawAddressId = String(req.params.addressId || '').trim();
+    if (!Number.isSafeInteger(customerId) || customerId <= 0 || !rawAddressId || rawAddressId.length > 80) {
+      return res.status(400).json({ error: 'Cliente ou unidade invalido' });
+    }
+    const addressId = rawAddressId;
+
+    const { data: addresses, error: addressError } = await db
+      .from('customer_addresses')
+      .select('id,customer_id,label,endereco,endereco_completo,ativo')
+      .eq('id', addressId)
+      .eq('customer_id', customerId)
+      .limit(1);
+    if (addressError) throw addressError;
+    const address = addresses?.[0];
+    if (!address) return res.status(404).json({ error: 'Unidade nao encontrada para este cliente' });
+
+    const { data: rows, error: servicesError } = await db
+      .from('services')
+      .select('id,date,data,cliente_id,customer_address_id,cliente,endereco,horario,tiposervico,tipos,equipe,tecnicos_ids,os,status,exec_status,observacoes,completion_source,fim_hora')
+      .eq('cliente_id', customerId)
+      .eq('customer_address_id', addressId)
+      .order('date', { ascending: false, nullsFirst: false })
+      .limit(5000);
+    if (servicesError) throw servicesError;
+
+    const services = rows || [];
+    const completedServices = services.filter(isCompletedServiceHistoryRecord);
+    const completedServiceIds = completedServices.map(service => service.id).filter(value => value !== null && value !== undefined);
+    let finalizationEvents = [];
+    if (completedServiceIds.length) {
+      const { data: events, error: eventsError } = await db
+        .from('technician_events')
+        .select('service_id,technician_id,tecnico,tipo')
+        .in('service_id', completedServiceIds)
+        .eq('tipo', 'finalizacao')
+        .limit(5000);
+      if (eventsError) throw eventsError;
+      finalizationEvents = events || [];
+    }
+
+    const { data: technicians, error: techniciansError } = await db
+      .from('technicians')
+      .select('id,nome,ativo')
+      .limit(1000);
+    if (techniciansError) throw techniciansError;
+
+    const technicianById = new Map((technicians || []).map(technician => [String(technician.id), technician]));
+    const eventsByServiceId = new Map();
+    finalizationEvents.forEach(event => {
+      if (!event.technician_id) return;
+      const key = String(event.service_id);
+      if (!eventsByServiceId.has(key)) eventsByServiceId.set(key, []);
+      eventsByServiceId.get(key).push(event);
+    });
+
+    const enrichedServices = services.map(service => {
+      const actualEvents = eventsByServiceId.get(String(service.id)) || [];
+      const actualTechnicianIds = [...new Set(actualEvents.map(event => String(event.technician_id)))];
+      if (actualTechnicianIds.length) {
+        return {
+          ...service,
+          history_technicians: actualTechnicianIds.map(id => {
+            const event = actualEvents.find(item => String(item.technician_id) === id);
+            return {
+              id,
+              nome: technicianById.get(id)?.nome || event?.tecnico || '',
+              active: technicianById.has(id) && technicianById.get(id)?.ativo !== false,
+              source: 'confirmed'
+            };
+          }).filter(technician => technician.nome)
+        };
+      }
+
+      const assignedIds = serviceHistoryAssignedTechnicianIds(service, technicians || []);
+      const assignedTechnicians = assignedIds.map(id => ({
+        id,
+        nome: technicianById.get(id)?.nome || '',
+        active: technicianById.has(id) && technicianById.get(id)?.ativo !== false,
+        source: 'assigned'
+      })).filter(technician => technician.nome);
+      if (assignedTechnicians.length) {
+        return { ...service, history_technicians: assignedTechnicians };
+      }
+
+      const legacyTeam = cleanText(service.equipe || service.eq || '', 200);
+      return {
+        ...service,
+        history_technicians: legacyTeam
+          ? [{ id: null, nome: legacyTeam, source: 'assigned' }]
+          : []
+      };
+    });
+
+    const requestedTypes = [...new Set((Array.isArray(req.query.tipo) ? req.query.tipo : [req.query.tipo])
+      .filter(value => value !== undefined && value !== null)
+      .map(value => normalizeLooseText(cleanText(value, 100)))
+      .filter(Boolean))].slice(0, 10);
+    const visibleServices = enrichedServices.slice(0, 200);
+    res.json({
+      address,
+      services: visibleServices,
+      total_services: services.length,
+      has_more: services.length > visibleServices.length,
+      suggestion: buildServiceHistoryRecommendation(enrichedServices, requestedTypes)
+    });
+  } catch (error) {
+    console.error('[GET /api/customers/:id/addresses/:addressId/service-history] Error:', error.message);
+    res.status(500).json({ error: 'Falha ao buscar historico da unidade' });
+  }
+});
+
 function compactCustomerContact(row = {}) {
   return {
     id: row.id,
