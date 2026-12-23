@@ -10688,6 +10688,8 @@ function openEditSvc(id) {
   const tiposSelecionados = Array.isArray(s.tipos) && s.tipos.length ? s.tipos : extrairTiposServico(s);
   const tecnicosSelecionados = getServiceTecnicosIds(s);
   const clienteIdSelecionado = s.cliente_id || s.clienteId || '';
+  const customerAcceptance = s.checklist_servico?.aceite_cliente;
+  const customerSignature = customerAcceptance?.assinatura;
   carregarCatalogosServico();
 
   const modal = document.getElementById('modal');
@@ -10720,6 +10722,19 @@ function openEditSvc(id) {
         </div>
 
         <div class="svc-edit-content">
+          ${customerAcceptance ? `
+          <section class="svc-edit-section">
+            <div class="svc-edit-section-head">
+              <div class="svc-edit-section-title">Aceite do cliente</div>
+              <div class="svc-edit-section-desc">Registro capturado no portal do técnico.</div>
+            </div>
+            <div class="svc-edit-help">
+              Responsável: ${sanitize(customerAcceptance.responsavel || 'Não informado')}
+              ${customerAcceptance.assinado_em ? ` · ${sanitize(new Date(customerAcceptance.assinado_em).toLocaleString('pt-BR'))}` : ''}
+              ${customerSignature?.path ? `<div style="margin-top:8px"><button type="button" class="btn btn-ghost btn-sm" data-signature-bucket="${escapeHtmlAttr(customerSignature.bucket || 'checklist-photos')}" data-signature-path="${escapeHtmlAttr(customerSignature.path)}" onclick="openChecklistPhoto(this.dataset.signatureBucket, this.dataset.signaturePath)">Ver assinatura</button></div>` : ''}
+            </div>
+          </section>
+          ` : ''}
           <section class="svc-edit-section">
             <div class="svc-edit-section-head">
               <div class="svc-edit-section-title">Agendamento</div>
@@ -22769,13 +22784,16 @@ async function carregarTecnicosConfig() {
           <button class="btn btn-primary btn-sm" onclick="formNovoTecnico()">+ Novo Técnico</button>
         </div>
         <div id="form-novo-tecnico" style="display:none;margin-bottom:12px;padding:12px;background:var(--bg2);border-radius:var(--r2)">
+          <div class="card-label" id="cfg-tec-form-title" style="margin-bottom:4px">Novo técnico</div>
+          <div class="section-sub" style="font-size:12px;margin:0 0 10px">O técnico entra no portal com o telefone cadastrado ou o código exibido após gerar o PIN.</div>
+          <input type="hidden" id="cfg-tec-id">
           <div class="form-row fr-3 mb3">
             <div class="field"><label>Nome</label><input type="text" id="cfg-tec-nome" placeholder="Nome do técnico"></div>
             <div class="field"><label>Telefone</label><input type="tel" id="cfg-tec-telefone" placeholder="5511999999999" oninput="this.value=this.value.replace(/\\D/g,'')"></div>
             <div class="field"><label>WhatsApp</label><input type="tel" id="cfg-tec-whatsapp" placeholder="5511999999999" oninput="this.value=this.value.replace(/\\D/g,'')"></div>
           </div>
           <div style="display:flex;gap:8px">
-            <button class="btn btn-primary btn-sm" onclick="salvarTecnico()">Salvar</button>
+            <button class="btn btn-primary btn-sm" id="cfg-tec-save" onclick="salvarTecnico()">Salvar</button>
             <button class="btn btn-ghost btn-sm" onclick="document.getElementById('form-novo-tecnico').style.display='none'">Cancelar</button>
           </div>
         </div>
@@ -22798,6 +22816,7 @@ function renderTecnicoConfigRow(t = {}) {
     <td>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn btn-ghost btn-sm" onclick="toggleTecnico(${jsArg(t.id)}, ${!t.ativo})">${t.ativo ? 'Desativar' : 'Ativar'}</button>
+        <button class="btn btn-ghost btn-sm" onclick="editarTecnicoContato(${jsArg(t.id)}, ${jsArg(nome)}, ${jsArg(t.telefone || '')}, ${jsArg(t.whatsapp || '')})">Editar contato</button>
         <button class="btn btn-ghost btn-sm" onclick="gerarPinTecnico(${jsArg(t.id)}, ${jsArg(nome)})">${t.has_portal_pin ? 'Trocar PIN' : 'Gerar PIN'}</button>
         <button class="btn btn-ghost btn-sm" onclick="revogarAcessoTecnico(${jsArg(t.id)})">Desconectar sessões</button>
         ${canDeleteRecords() ? `<button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="excluirTecnico(${jsArg(t.id)}, ${jsArg(nome)})">Excluir</button>` : ''}
@@ -22807,19 +22826,37 @@ function renderTecnicoConfigRow(t = {}) {
 }
 function formNovoTecnico() {
   document.getElementById('form-novo-tecnico').style.display = '';
+  document.getElementById('cfg-tec-id').value = '';
+  document.getElementById('cfg-tec-form-title').textContent = 'Novo técnico';
+  document.getElementById('cfg-tec-save').textContent = 'Salvar';
   document.getElementById('cfg-tec-nome').value = '';
   document.getElementById('cfg-tec-telefone').value = '';
   document.getElementById('cfg-tec-whatsapp').value = '';
   document.getElementById('cfg-tec-nome').focus();
 }
+function editarTecnicoContato(id, nome, telefone, whatsapp) {
+  document.getElementById('form-novo-tecnico').style.display = '';
+  document.getElementById('cfg-tec-id').value = String(id);
+  document.getElementById('cfg-tec-form-title').textContent = `Editar técnico: ${nome}`;
+  document.getElementById('cfg-tec-save').textContent = 'Salvar alterações';
+  document.getElementById('cfg-tec-nome').value = nome;
+  document.getElementById('cfg-tec-telefone').value = telefone;
+  document.getElementById('cfg-tec-whatsapp').value = whatsapp;
+  document.getElementById('cfg-tec-telefone').focus();
+  document.getElementById('form-novo-tecnico').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
 async function salvarTecnico() {
+  const id = document.getElementById('cfg-tec-id')?.value || '';
   const nome = document.getElementById('cfg-tec-nome')?.value.trim();
   const telefone = document.getElementById('cfg-tec-telefone')?.value.trim() || null;
   const whatsapp = document.getElementById('cfg-tec-whatsapp')?.value.trim() || null;
   if (!nome) { toast('Preencha o nome do técnico', 'err'); return; }
   try {
-    await requestBackendJson('/api/technicians', { method:'POST', body: JSON.stringify({ nome, telefone, whatsapp, ativo: true }) });
-    toast('✅ Técnico salvo!', 'ok');
+    await requestBackendJson(
+      id ? `/api/technicians/${encodeURIComponent(id)}` : '/api/technicians',
+      { method: id ? 'PUT' : 'POST', body: JSON.stringify({ nome, telefone, whatsapp, ...(id ? {} : { ativo: true }) }) }
+    );
+    toast(id ? '✅ Contato do técnico atualizado!' : '✅ Técnico salvo!', 'ok');
     document.getElementById('form-novo-tecnico').style.display = 'none';
     await carregarTecnicosConfig();
     await carregarTecnicos();

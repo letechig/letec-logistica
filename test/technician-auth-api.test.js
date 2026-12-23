@@ -24,6 +24,8 @@ function makeState() {
       { id: 12, date: '2026-06-17', cliente: 'Equipe Ana Bruno', tecnicos_ids: ['t1', 't2'], exec_status: 'agendado' }
     ],
     technician_events: [],
+    storage_uploads: [],
+    storage_signed_requests: [],
     technician_performance_cycles: [],
     technician_performance_results: [],
     technician_performance_audits: [],
@@ -108,6 +110,20 @@ function makeDb(state) {
     from(table) {
       assert.ok(state[table], `unexpected table ${table}`);
       return makeBuilder(state, table);
+    },
+    storage: {
+      from(bucket) {
+        return {
+          async upload(path, buffer, options) {
+            state.storage_uploads.push({ bucket, path, size: buffer.length, options });
+            return { data: { path }, error: null };
+          },
+          async createSignedUrl(path) {
+            state.storage_signed_requests.push({ bucket, path });
+            return { data: { signedUrl: `https://storage.example/${encodeURIComponent(path)}` }, error: null };
+          }
+        };
+      }
     }
   };
 }
@@ -193,6 +209,33 @@ test('login tecnico usa telefone sem listar nomes e aplica bloqueio progressivo'
   });
 });
 
+test('cadastro e edicao rejeitam telefone ja vinculado a outro tecnico', async () => {
+  await withServer(async (baseUrl) => {
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer admin-token'
+    };
+    const duplicateCreate = await fetch(`${baseUrl}/api/technicians`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        nome: 'Tecnico duplicado',
+        telefone: '+55 (11) 99999-9999'
+      })
+    });
+    assert.equal(duplicateCreate.status, 409);
+    assert.equal((await duplicateCreate.json()).code, 'technician_contact_conflict');
+
+    const duplicateUpdate = await fetch(`${baseUrl}/api/technicians/t1`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ whatsapp: '5511888888888' })
+    });
+    assert.equal(duplicateUpdate.status, 409);
+    assert.equal((await duplicateUpdate.json()).code, 'technician_contact_conflict');
+  });
+});
+
 test('tecnico troca o proprio PIN e sessao antiga deixa de valer', async () => {
   await withServer(async (baseUrl, state) => {
     const generated = await generatePin(baseUrl, 't1');
@@ -244,6 +287,20 @@ test('portal tecnico exige sessao e filtra agenda por tecnico logado', async () 
     const rows = await response.json();
     assert.deepEqual(rows.map(row => row.id).sort(), [10, 12]);
 
+    const techniciansResponse = await fetch(`${baseUrl}/api/technicians?active=true`, {
+      headers: {
+        'X-Portal-Client': 'technician-portal',
+        Authorization: `Bearer ${auth.token}`
+      }
+    });
+    assert.equal(techniciansResponse.status, 200);
+    const technicians = await techniciansResponse.json();
+    assert.deepEqual(technicians.map(technician => technician.id).sort(), ['t1', 't2']);
+    if (process.env.API_AUTH_REQUIRED !== 'false') {
+      assert.equal(technicians.some(technician => 'telefone' in technician || 'whatsapp' in technician), false);
+    }
+    assert.equal(technicians.some(technician => 'portal_pin_hash' in technician), false);
+
     const customerHistory = await fetch(
       `${baseUrl}/api/customers/1/addresses/addr-1/service-history`,
       {
@@ -254,6 +311,124 @@ test('portal tecnico exige sessao e filtra agenda por tecnico logado', async () 
       }
     );
     assert.equal(customerHistory.status, 403);
+  });
+});
+
+test('aceite com assinatura salva somente para servico atribuido ao tecnico', {
+  skip: process.env.API_AUTH_REQUIRED !== 'true'
+}, async () => {
+  await withServer(async (baseUrl, state) => {
+    const generated = await generatePin(baseUrl, 't1');
+    const auth = await login(baseUrl, 't1', generated.pin);
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Portal-Client': 'technician-portal',
+      Authorization: `Bearer ${auth.token}`
+    };
+    const signatureDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lX8AAAAASUVORK5CYII=';
+    const payload = {
+      exec_status: 'finalizado',
+      checklist_servico: {
+        resultado: 'ok',
+        aceite_cliente: {
+          responsavel: 'Responsavel do cliente',
+          assinatura_data_url: signatureDataUrl
+        }
+      }
+    };
+
+    const forbidden = await fetch(`${baseUrl}/api/services/11`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(payload)
+    });
+    assert.equal(forbidden.status, 403);
+    assert.equal(state.storage_uploads.length, 0);
+
+    const forbiddenSignatureView = await fetch(`${baseUrl}/api/checklists/photos/signed-url`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        bucket: 'checklist-photos',
+        path: 'checklists/2026-06-17/t2/11/cliente-assinatura-0123456789abcdef.png'
+      })
+    });
+    assert.equal(forbiddenSignatureView.status, 403);
+    assert.equal(state.storage_signed_requests.length, 0);
+
+    const missingName = await fetch(`${baseUrl}/api/services/10`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        ...payload,
+        checklist_servico: {
+          ...payload.checklist_servico,
+          aceite_cliente: { responsavel: ' ', assinatura_data_url: signatureDataUrl }
+        }
+      })
+    });
+    assert.equal(missingName.status, 400);
+    assert.equal(state.storage_uploads.length, 0);
+
+    const invalidPng = await fetch(`${baseUrl}/api/services/10`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        ...payload,
+        checklist_servico: {
+          ...payload.checklist_servico,
+          aceite_cliente: {
+            responsavel: 'Responsavel do cliente',
+            assinatura_data_url: 'data:image/png;base64,SGVsbG8='
+          }
+        }
+      })
+    });
+    assert.equal(invalidPng.status, 400);
+    assert.equal(state.storage_uploads.length, 0);
+
+    const oversizedSignature = await fetch(`${baseUrl}/api/services/10`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        ...payload,
+        checklist_servico: {
+          ...payload.checklist_servico,
+          aceite_cliente: {
+            responsavel: 'Responsavel do cliente',
+            assinatura_data_url: `data:image/png;base64,${'A'.repeat(700000)}`
+          }
+        }
+      })
+    });
+    assert.equal(oversizedSignature.status, 413);
+    assert.equal(state.storage_uploads.length, 0);
+
+    const saved = await fetch(`${baseUrl}/api/services/10`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify(payload)
+    });
+    assert.equal(saved.status, 200);
+    const service = await saved.json();
+    const acceptance = service.checklist_servico.aceite_cliente;
+    assert.equal(acceptance.responsavel, 'Responsavel do cliente');
+    assert.equal(acceptance.tecnico_id, 't1');
+    assert.match(acceptance.assinatura.path, /^checklists\/2026-06-17\/t1\/10\/cliente-assinatura-[a-f0-9]{16}\.png$/);
+    assert.equal('assinatura_data_url' in acceptance, false);
+    assert.equal(state.storage_uploads[0].bucket, 'checklist-photos');
+    assert.equal(state.storage_uploads[0].options.upsert, true);
+
+    const authorizedSignatureView = await fetch(`${baseUrl}/api/checklists/photos/signed-url`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        bucket: 'checklist-photos',
+        path: acceptance.assinatura.path
+      })
+    });
+    assert.equal(authorizedSignatureView.status, 200);
+    assert.equal(state.storage_signed_requests[0].path, acceptance.assinatura.path);
   });
 });
 

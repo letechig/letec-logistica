@@ -4533,9 +4533,64 @@ app.put('/api/services/:id', async (req, res) => {
     if (technicianAuth === false) return;
     const current = await fetchServiceById(db, id);
     if (!current) return res.status(404).json({ code: 'service_not_found', error: 'Servico nao encontrado' });
+    const acceptance = req.body?.checklist_servico?.aceite_cliente;
+    if (acceptance !== undefined && acceptance !== null
+      && (typeof acceptance !== 'object' || Array.isArray(acceptance))) {
+      return res.status(400).json({ code: 'invalid_customer_acceptance', error: 'Dados do aceite invalidos' });
+    }
+    if (acceptance?.assinatura_data_url !== undefined && !technicianAuth) {
+      return res.status(403).json({ code: 'technician_session_required', error: 'A assinatura deve ser enviada pelo portal do tecnico' });
+    }
     if (technicianAuth) {
       if (!technicianHasService(technicianAuth.technician.id, current)) {
         return res.status(403).json({ code: 'technician_service_forbidden', error: 'Este servico nao pertence ao tecnico logado' });
+      }
+      if (acceptance?.assinatura_data_url !== undefined) {
+        const signerName = cleanText(acceptance.responsavel, 120);
+        if (!signerName) {
+          return res.status(400).json({ code: 'customer_signer_required', error: 'Informe o nome do responsavel que assinou' });
+        }
+        const signature = decodeChecklistPhotoPayload({ data_url: acceptance.assinatura_data_url });
+        if (signature.contentType !== 'image/png') {
+          return res.status(400).json({ code: 'invalid_customer_signature_type', error: 'A assinatura deve ser enviada em PNG' });
+        }
+        if (signature.buffer.length > 512 * 1024) {
+          return res.status(413).json({ code: 'customer_signature_too_large', error: 'A assinatura excede o limite permitido' });
+        }
+        if (!signature.buffer.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) {
+          return res.status(400).json({ code: 'invalid_customer_signature', error: 'Arquivo de assinatura invalido' });
+        }
+        if (!db.storage?.from) {
+          return res.status(503).json({ code: 'storage_unavailable', error: 'Armazenamento de assinaturas indisponivel' });
+        }
+        const signatureHash = crypto.createHash('sha256')
+          .update(signature.buffer)
+          .digest('hex')
+          .slice(0, 16);
+        const signaturePath = [
+          'checklists',
+          cleanDateText(current.date || current.data) || new Date().toISOString().slice(0, 10),
+          checklistPhotoPathSegment(technicianAuth.technician.id, 'tecnico'),
+          checklistPhotoPathSegment(id, 'servico'),
+          `cliente-assinatura-${signatureHash}.png`
+        ].join('/');
+        const { data: uploaded, error: uploadError } = await db.storage
+          .from(CHECKLIST_PHOTO_BUCKET)
+          .upload(signaturePath, signature.buffer, { contentType: 'image/png', upsert: true });
+        if (uploadError) throw uploadError;
+        req.body.checklist_servico = {
+          ...req.body.checklist_servico,
+          aceite_cliente: {
+            responsavel: signerName,
+            assinado_em: new Date().toISOString(),
+            tecnico_id: technicianAuth.technician.id,
+            assinatura: {
+              bucket: CHECKLIST_PHOTO_BUCKET,
+              path: uploaded?.path || signaturePath,
+              content_type: 'image/png'
+            }
+          }
+        };
       }
       const technicianStatus = String(req.body?.status || '').toLowerCase();
       const technicianExecStatus = String(req.body?.exec_status || '').toLowerCase();
@@ -4732,8 +4787,23 @@ app.post('/api/checklists/photos/signed-url', strictLimiter, async (req, res) =>
     }
     const bucket = cleanText(req.body?.bucket, 120) || CHECKLIST_PHOTO_BUCKET;
     const pathValue = cleanText(req.body?.path, 1000);
+    if (bucket !== CHECKLIST_PHOTO_BUCKET) {
+      return res.status(400).json({ error: 'Armazenamento da foto invalido', code: 'invalid_photo_bucket' });
+    }
     if (!pathValue || pathValue.includes('..') || !pathValue.startsWith('checklists/')) {
       return res.status(400).json({ error: 'Caminho da foto invalido', code: 'invalid_photo_path' });
+    }
+    const signatureFilename = pathValue.split('/').pop();
+    if (technicianAuth && signatureFilename.startsWith('cliente-assinatura-')) {
+      const pathSegments = pathValue.split('/');
+      if (pathSegments.length !== 5 || !/^cliente-assinatura-[a-f0-9]{16}\.png$/i.test(signatureFilename)) {
+        return res.status(400).json({ error: 'Caminho da assinatura invalido', code: 'invalid_signature_path' });
+      }
+      const service = await fetchServiceById(db, pathSegments[3]);
+      if (!service) return res.status(404).json({ error: 'Servico nao encontrado', code: 'service_not_found' });
+      if (!technicianHasService(technicianAuth.technician.id, service)) {
+        return res.status(403).json({ error: 'Este servico nao pertence ao tecnico logado', code: 'technician_service_forbidden' });
+      }
     }
     if (!db.storage?.from) {
       return res.status(500).json({ error: 'Storage do Supabase nao configurado', code: 'storage_unavailable' });
@@ -5490,6 +5560,12 @@ app.get('/api/technicians', async (req, res) => {
         portal_login_enabled: item.portal_login_enabled === true
       })));
     }
+    if (req.apiTechnicianAuth) {
+      return res.json((data || []).map(item => ({
+        id: item.id,
+        nome: item.nome
+      })));
+    }
     res.json((data || []).map(publicTechnician));
   } catch (error) {
     console.error('[GET /api/technicians] Error:', error.message);
@@ -5497,11 +5573,37 @@ app.get('/api/technicians', async (req, res) => {
   }
 });
 
+async function findTechnicianContactConflict(db, payload, excludeId = null) {
+  const phoneNumbers = new Set(
+    [payload.telefone, payload.whatsapp].map(normalizePhone).filter(Boolean)
+  );
+  if (!phoneNumbers.size) return null;
+
+  const { data, error } = await db
+    .from('technicians')
+    .select('id,telefone,whatsapp')
+    .limit(1000);
+  if (error) throw error;
+
+  return (data || []).find(technician =>
+    String(technician.id) !== String(excludeId)
+    && [technician.telefone, technician.whatsapp]
+      .some(value => phoneNumbers.has(normalizePhone(value)))
+  ) || null;
+}
+
 app.post('/api/technicians', strictLimiter, async (req, res) => {
   try {
     const db = getSupabaseClient();
     const payload = normalizeTechnicianPayload(req.body);
     if (!payload.nome) return res.status(400).json({ error: 'Nome do tecnico e obrigatorio' });
+    const contactConflict = await findTechnicianContactConflict(db, payload);
+    if (contactConflict) {
+      return res.status(409).json({
+        error: 'Este telefone ou WhatsApp ja esta vinculado a outro tecnico.',
+        code: 'technician_contact_conflict'
+      });
+    }
     const { data, error } = await db.from('technicians').insert([payload]).select();
     if (error) {
       if (error.code === '23505') return res.status(409).json({ error: 'Ja existe um tecnico com este nome' });
@@ -5519,6 +5621,13 @@ app.put('/api/technicians/:id', strictLimiter, async (req, res) => {
     const db = getSupabaseClient();
     const payload = normalizeTechnicianPayload(req.body, { partial: true });
     if (!Object.keys(payload).length) return res.status(400).json({ error: 'Nenhum campo valido para atualizar' });
+    const contactConflict = await findTechnicianContactConflict(db, payload, req.params.id);
+    if (contactConflict) {
+      return res.status(409).json({
+        error: 'Este telefone ou WhatsApp ja esta vinculado a outro tecnico.',
+        code: 'technician_contact_conflict'
+      });
+    }
     const { data, error } = await db.from('technicians').update(payload).eq('id', req.params.id).select();
     if (error) throw error;
     const updated = data?.[0] || null;
