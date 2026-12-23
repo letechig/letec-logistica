@@ -51,6 +51,16 @@ A secure Node.js backend API for the Letec logistics system that proxies Supabas
 - `GET /api/technicians` - Get all technicians
 - `GET /api/service-types` - Get all service types
 
+## Portal do Técnico
+
+- Um administrador ou operador cadastra/edita telefone e WhatsApp em **Configurações > Técnicos**. Cada número só pode estar associado a um técnico.
+- Para liberar o acesso, gere um PIN na configuração do técnico e compartilhe-o diretamente com a pessoa. O PIN tem 6 dígitos e é exibido ao operador uma única vez.
+- O técnico entra com telefone ou código/ID e PIN. O portal não envia OTP por SMS ou WhatsApp.
+- O botão de ajuda para PIN abre o WhatsApp somente quando o número de suporte está configurado no link do portal (`?suporte=`) ou em `letec_suporte_whatsapp`; sem isso, o técnico precisa pedir o PIN ao administrador.
+- Em aparelhos compartilhados, encerre a sessão em **Mais > Sair do portal**. A fila offline e o histórico local ficam separados por técnico; pendências antigas sem identificação são preservadas e não sincronizam automaticamente.
+- Na finalização, o aceite do cliente por assinatura desenhada é opcional. A imagem é armazenada no bucket privado `checklist-photos`; o responsável, técnico e horário ficam em `services.checklist_servico`. O detalhe da OS permite ao operador abrir a assinatura por um link temporário.
+- Assinaturas capturadas offline permanecem na fila local daquele técnico até sincronizarem. Não limpe os dados do navegador enquanto houver pendências.
+
 ### Modo Economico de Mapas
 
 O sistema nao usa API paga de mapas nem provedor externo de rota/geocoding em producao. O mapa visual continua em Leaflet/OpenStreetMap, enquanto tempo/km de roteiro usam estimativa local. Enderecos novos exigem CEP e numero; coordenadas entram por CEP quando disponivel, ponto manual no mapa ou GPS de chegada do tecnico.

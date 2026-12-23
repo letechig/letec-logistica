@@ -746,7 +746,7 @@
     <form class="auth-card" id="tech-login-form" onsubmit="event.preventDefault(); loginTechnician();">
       <div class="brand-kicker">LetecLog</div>
       <div class="auth-title">Entrar no Portal</div>
-      <div class="auth-sub">Use seu acesso individual. A agenda exibida será somente a vinculada ao seu técnico.</div>
+      <div class="auth-sub">Entre com o telefone cadastrado ou o código fornecido pela operação e o PIN de 6 dígitos. Sua agenda fica vinculada ao seu técnico.</div>
       <div class="field">
         <label for="tech-login-identifier">Telefone ou código de acesso</label>
         <input id="tech-login-identifier" type="text" inputmode="text" autocomplete="username" maxlength="160" placeholder="Telefone cadastrado ou código" required>
@@ -1002,6 +1002,17 @@
           <label class="equip-item"><input type="checkbox" checked data-item="Cliente orientado"><span>Cliente orientado</span></label>
           <label class="equip-item"><input type="checkbox" checked data-item="Sem pendencias"><span>Sem pendencias</span></label>
         </div>
+        <div id="customer-acceptance" style="margin-top:14px">
+          <div class="step-title">Assinatura do cliente (opcional)</div>
+          <div class="field" style="margin:8px 0">
+            <label for="customer-signature-name">Nome do responsavel</label>
+            <input id="customer-signature-name" type="text" maxlength="120" autocomplete="name" placeholder="Nome de quem acompanhou o servico">
+          </div>
+          <canvas id="customer-signature-canvas" aria-label="Assinatura do cliente"
+            style="display:block;width:100%;height:150px;border:1px solid var(--border);border-radius:10px;background:#fff;touch-action:none"></canvas>
+          <button class="secondary" type="button" onclick="clearCustomerSignature()" style="margin-top:8px">Limpar assinatura</button>
+          <div class="meta">Se o cliente nao puder ou nao quiser assinar, finalize sem preencher. A imagem fica vinculada a OS.</div>
+        </div>
         <div class="field" id="service-problem-field" style="display:none;margin-top:12px;margin-bottom:0">
           <label for="service-problem-text">Descreva o problema encontrado</label>
           <textarea id="service-problem-text" placeholder="Explique o que impediu ou afetou a execução"></textarea>
@@ -1186,6 +1197,8 @@
       occurrencePhoto: null,
       matchedTech: null,
       auth: null,
+      customerSignatureDrawn: false,
+      customerSignatureDrawing: false,
       loading: false,
     };
     let deferredInstallPrompt = null;
@@ -1271,8 +1284,10 @@
       const queue = loadQueue();
       const pending = queue.length;
       const blocked = queue.filter(item => item?.blocked).length;
-      pill.classList.toggle('offline', offline || blocked > 0);
-      text.textContent = `${offline ? 'Offline' : blocked ? 'Atenção' : 'Online'}${pending ? ` - ${pending} pendente(s)` : ''}${blocked ? `, ${blocked} travada(s)` : ''}`;
+      const unassigned = loadLegacyQueueCount();
+      const needsReview = unassigned !== 0;
+      pill.classList.toggle('offline', offline || blocked > 0 || needsReview);
+      text.textContent = `${offline ? 'Offline' : blocked || needsReview ? 'Atenção' : 'Online'}${pending ? ` - ${pending} pendente(s)` : ''}${blocked ? `, ${blocked} travada(s)` : ''}${unassigned > 0 ? `, ${unassigned} antiga(s) para revisar` : unassigned < 0 ? ', fila antiga ilegivel' : ''}`;
       renderPortalQueuePanel();
     }
 
@@ -1290,12 +1305,39 @@
       return Number.isFinite(diff) && diff >= 0 ? diff : null;
     }
 
+    function authenticatedTechnicianId() {
+      return String(state.auth?.technician?.id || '').trim();
+    }
+
+    function technicianStorageKey(baseKey) {
+      const technicianId = authenticatedTechnicianId();
+      return technicianId ? `${baseKey}:${encodeURIComponent(technicianId)}` : '';
+    }
+
+    function loadLegacyQueueCount() {
+      try {
+        const queue = JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]');
+        return Array.isArray(queue) ? queue.length : 0;
+      } catch(e) {
+        return -1;
+      }
+    }
+
     function loadQueue() {
-      try { return JSON.parse(localStorage.getItem(QUEUE_KEY) || '[]'); } catch(e) { return []; }
+      const key = technicianStorageKey(QUEUE_KEY);
+      if (!key) return [];
+      try {
+        const queue = JSON.parse(localStorage.getItem(key) || '[]');
+        return Array.isArray(queue) ? queue : [];
+      } catch(e) {
+        return [];
+      }
     }
 
     function saveQueue(queue) {
-      localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
+      const key = technicianStorageKey(QUEUE_KEY);
+      if (!key) throw new Error('Entre novamente no portal para salvar pendencias offline.');
+      localStorage.setItem(key, JSON.stringify(queue));
     }
 
     function queueItemTitle(item = {}) {
@@ -1317,11 +1359,17 @@
     }
 
     function addQueue(item) {
+      const technicianId = authenticatedTechnicianId();
+      if (!technicianId) {
+        toast('Sessao do tecnico indisponivel. Entre novamente; a acao nao foi salva offline.', 'err');
+        return;
+      }
       const queue = loadQueue();
       if (item?.type === 'service-update') {
         const existing = queue.find(q => q?.type === 'service-update' && String(q.id) === String(item.id));
         if (existing) {
           existing.payload = { ...(existing.payload || {}), ...(item.payload || {}) };
+          existing.technician_id = technicianId;
           existing.queued_at = existing.queued_at || nowIso();
           existing.updated_at = nowIso();
           existing.attempts = 0;
@@ -1336,20 +1384,33 @@
           return;
         }
       }
-      queue.push({ ...item, queued_at: nowIso(), attempts: item.attempts || 0, blocked: !!item.blocked });
+      queue.push({
+        ...item,
+        technician_id: technicianId,
+        queued_at: nowIso(),
+        attempts: item.attempts || 0,
+        blocked: !!item.blocked
+      });
       saveQueue(queue);
       setSyncState();
       addHistory(item.type === 'checklist-insert' ? 'Checklist salvo localmente para sincronizar.' : 'Acao do servico salva localmente para sincronizar.');
     }
 
     function loadHistory() {
-      try { return JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]'); } catch(e) { return []; }
+      const key = technicianStorageKey(HISTORY_KEY);
+      if (!key) return [];
+      try {
+        const history = JSON.parse(localStorage.getItem(key) || '[]');
+        return Array.isArray(history) ? history : [];
+      } catch(e) { return []; }
     }
 
     function addHistory(text) {
+      const key = technicianStorageKey(HISTORY_KEY);
+      if (!key) return;
       const all = loadHistory();
       all.unshift({ id: Date.now(), date: portal.data, tecnico: portalDisplayName(), text, at: nowIso() });
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(all.slice(0, 80)));
+      localStorage.setItem(key, JSON.stringify(all.slice(0, 80)));
       renderHistory();
     }
 
@@ -1358,8 +1419,15 @@
     }
 
     function loadPortalCache() {
+      const key = technicianStorageKey(DATA_CACHE_KEY);
+      if (!key) return null;
       try {
-        const all = JSON.parse(localStorage.getItem(DATA_CACHE_KEY) || '{}') || {};
+        const all = JSON.parse(localStorage.getItem(key) || '{}') || {};
+        if (all[portalCacheId()]) return all[portalCacheId()];
+        const legacy = JSON.parse(localStorage.getItem(DATA_CACHE_KEY) || '{}') || {};
+        if (!legacy[portalCacheId()]) return null;
+        all[portalCacheId()] = legacy[portalCacheId()];
+        localStorage.setItem(key, JSON.stringify(all));
         return all[portalCacheId()] || null;
       } catch(e) {
         return null;
@@ -1367,8 +1435,10 @@
     }
 
     function savePortalCache() {
+      const key = technicianStorageKey(DATA_CACHE_KEY);
+      if (!key) return;
       try {
-        const all = JSON.parse(localStorage.getItem(DATA_CACHE_KEY) || '{}') || {};
+        const all = JSON.parse(localStorage.getItem(key) || '{}') || {};
         all[portalCacheId()] = {
           updated_at: nowIso(),
           services: state.services || [],
@@ -1379,7 +1449,7 @@
           events: state.events || [],
           weekServicesByDate: state.weekServicesByDate || {}
         };
-        localStorage.setItem(DATA_CACHE_KEY, JSON.stringify(all));
+        localStorage.setItem(key, JSON.stringify(all));
       } catch(e) {}
     }
 
@@ -1411,6 +1481,7 @@
         `Data: ${portal.data}`,
         `Veiculo: ${portal.veiculo || 'nao informado'}`,
         `Fila local: ${queue.length} item(ns)`,
+        `Fila antiga sem tecnico: ${loadLegacyQueueCount()}`,
         `Cache local: ${cache ? 'existe' : 'vazio'}${cache?.updated_at ? ` (${cache.updated_at})` : ''}`,
         `Servicos carregados: ${state.services.length}`,
         `Checklists carregados: ${state.checklists.length}`,
@@ -1464,7 +1535,6 @@
       state.weekServicesByDate = {};
       state.matchedTech = null;
       showAuthGate(true);
-      await loadTechnicianLoginOptions();
       const pinInput = document.getElementById('tech-login-pin');
       if (pinInput) pinInput.value = '';
       const errorBox = document.getElementById('tech-login-error');
@@ -1727,10 +1797,20 @@
 
     async function processQueue() {
       if (!navigator.onLine) return;
+      const technicianId = authenticatedTechnicianId();
+      if (!technicianId) return;
       const queue = loadQueue();
       if (!queue.length) return;
       const remaining = [];
       for (const item of queue) {
+        if (String(item?.technician_id || '') !== technicianId) {
+          remaining.push({
+            ...item,
+            blocked: true,
+            last_error: 'Esta pendencia nao pertence ao tecnico da sessao atual.'
+          });
+          continue;
+        }
         if (item?.blocked) {
           remaining.push(item);
           continue;
@@ -1779,6 +1859,10 @@
       }
       const queue = loadQueue();
       if (!queue.length) {
+        if (loadLegacyQueueCount() !== 0) {
+          toast('Ha pendencias antigas sem identificacao de tecnico. Elas foram preservadas e nao serao sincronizadas automaticamente.', 'err');
+          return;
+        }
         toast('Nao ha pendencias para sincronizar.', 'ok');
         return;
       }
@@ -2420,35 +2504,93 @@
       }
     }
 
-    async function finishService(id) {
-      state.finishServiceId = id;
-      state.finishState = 'ok';
-      document.getElementById('service-problem-text').value = '';
-      document.querySelectorAll('#service-checklist input').forEach(cb => cb.checked = true);
-      await confirmFinishService();
+    function finishService(id) {
+      openFinishModal(id);
+    }
+
+    function resizeCustomerSignatureCanvas() {
+      const canvas = document.getElementById('customer-signature-canvas');
+      if (!canvas) return;
+      const ratio = window.devicePixelRatio || 1;
+      const width = Math.max(1, canvas.clientWidth);
+      canvas.width = Math.round(width * ratio);
+      canvas.height = Math.round(150 * ratio);
+      canvas.getContext('2d').setTransform(ratio, 0, 0, ratio, 0, 0);
+    }
+
+    function clearCustomerSignature() {
+      const canvas = document.getElementById('customer-signature-canvas');
+      if (canvas) {
+        const context = canvas.getContext('2d');
+        context.clearRect(0, 0, canvas.clientWidth, 150);
+      }
+      state.customerSignatureDrawn = false;
+      state.customerSignatureDrawing = false;
+    }
+
+    function resetCustomerAcceptance() {
+      clearCustomerSignature();
+      const name = document.getElementById('customer-signature-name');
+      if (name) name.value = '';
+    }
+
+    function initializeCustomerSignatureCanvas() {
+      const canvas = document.getElementById('customer-signature-canvas');
+      if (!canvas) return;
+      const context = canvas.getContext('2d');
+      canvas.addEventListener('pointerdown', event => {
+        if (state.finishState !== 'ok') return;
+        event.preventDefault();
+        canvas.setPointerCapture(event.pointerId);
+        const bounds = canvas.getBoundingClientRect();
+        context.beginPath();
+        context.moveTo(event.clientX - bounds.left, event.clientY - bounds.top);
+        state.customerSignatureDrawing = true;
+      });
+      canvas.addEventListener('pointermove', event => {
+        if (!state.customerSignatureDrawing) return;
+        event.preventDefault();
+        const bounds = canvas.getBoundingClientRect();
+        context.lineWidth = 2.2;
+        context.lineCap = 'round';
+        context.lineJoin = 'round';
+        context.strokeStyle = '#172033';
+        context.lineTo(event.clientX - bounds.left, event.clientY - bounds.top);
+        context.stroke();
+        state.customerSignatureDrawn = true;
+      });
+      const stopDrawing = () => { state.customerSignatureDrawing = false; };
+      canvas.addEventListener('pointerup', stopDrawing);
+      canvas.addEventListener('pointercancel', stopDrawing);
+      canvas.addEventListener('lostpointercapture', stopDrawing);
     }
 
     function openFinishModal(id) {
       const s = state.services.find(item => String(item.id) === String(id));
       state.finishServiceId = id;
       state.finishState = 'ok';
+      document.getElementById('finish-modal').classList.add('open');
+      resizeCustomerSignatureCanvas();
+      resetCustomerAcceptance();
       document.getElementById('finish-service-title').textContent = s ? `${s.cliente || 'Servico'} - ${s.horario || ''}` : 'Checklist rapido antes de concluir.';
       document.querySelectorAll('[data-finish]').forEach(btn => btn.classList.toggle('selected', btn.dataset.finish === 'ok'));
       document.getElementById('service-problem-field').style.display = 'none';
+      document.getElementById('customer-acceptance').style.display = 'block';
       document.getElementById('service-problem-text').value = '';
       document.querySelectorAll('#service-checklist input').forEach(cb => cb.checked = true);
-      document.getElementById('finish-modal').classList.add('open');
     }
 
     function closeFinishModal() {
       document.getElementById('finish-modal').classList.remove('open');
       state.finishServiceId = null;
+      resetCustomerAcceptance();
     }
 
     function selectFinishState(value) {
       state.finishState = value;
       document.querySelectorAll('[data-finish]').forEach(btn => btn.classList.toggle('selected', btn.dataset.finish === value));
       document.getElementById('service-problem-field').style.display = value === 'problema' ? 'block' : 'none';
+      document.getElementById('customer-acceptance').style.display = value === 'ok' ? 'block' : 'none';
     }
 
     async function confirmFinishService() {
@@ -2466,21 +2608,34 @@
         : ['em_execucao'];
       const s = ensureServiceStatus(id, allowedStatuses, state.finishState === 'problema' ? 'Problema' : 'Finalizacao');
       if (!s) return;
+      const signerName = document.getElementById('customer-signature-name').value.trim();
+      const hasSignature = state.finishState === 'ok' && state.customerSignatureDrawn;
+      if (state.finishState === 'ok' && (!!signerName !== hasSignature)) {
+        toast('Preencha o nome e a assinatura juntos, ou deixe os dois em branco.', 'err');
+        return;
+      }
       const fim = nowIso();
       const checked = Array.from(document.querySelectorAll('#service-checklist input')).map(cb => ({
         item: cb.dataset.item,
         ok: cb.checked
       }));
+      const serviceChecklist = {
+        resultado: state.finishState,
+        itens: checked,
+        lembrete_whatsapp: 'Se tirou fotos do servico, envie no grupo do WhatsApp.',
+        lembrete_ocorrencias: 'Se houve problema no veiculo/equipamento, registre em Ocorrencias do checklist.'
+      };
+      if (hasSignature) {
+        serviceChecklist.aceite_cliente = {
+          responsavel: signerName,
+          assinatura_data_url: document.getElementById('customer-signature-canvas').toDataURL('image/png')
+        };
+      }
       const payload = {
         exec_status: state.finishState === 'problema' ? 'problema' : 'finalizado',
         fim_hora: fim,
         tempo_execucao: minutesBetween(s?.inicio_hora, fim),
-        checklist_servico: {
-          resultado: state.finishState,
-          itens: checked,
-          lembrete_whatsapp: 'Se tirou fotos do servico, envie no grupo do WhatsApp.',
-          lembrete_ocorrencias: 'Se houve problema no veiculo/equipamento, registre em Ocorrencias do checklist.'
-        },
+        checklist_servico: serviceChecklist,
         problema_descricao: problemText,
       };
       if (state.finishState === 'ok') {
@@ -2496,12 +2651,16 @@
       const event = await recordEvent(
         state.finishState === 'ok' ? 'finalizacao' : 'problema',
         state.finishState === 'ok' ? 'Servico finalizado' : 'Problema registrado',
-        state.finishState === 'ok' ? describeService(s) : `${describeService(s)} - ${problemText}`,
+        state.finishState === 'ok'
+          ? `${describeService(s)}${hasSignature ? ` - Aceite assinado por ${signerName}` : ''}`
+          : `${describeService(s)} - ${problemText}`,
         s,
         null
       );
       if (!event?.deduplicated) {
-        addHistory(state.finishState === 'ok' ? `Servico finalizado: ${describeService(s)}.` : `Problema registrado no servico: ${describeService(s)}.`);
+        addHistory(state.finishState === 'ok'
+          ? `Servico finalizado: ${describeService(s)}${hasSignature ? ` com aceite assinado por ${signerName}` : ''}.`
+          : `Problema registrado no servico: ${describeService(s)}.`);
       }
       } finally {
         endServiceAction(id);
@@ -2561,10 +2720,17 @@
       const box = document.getElementById('sync-queue-panel');
       if (!box) return;
       const queue = loadQueue();
+      const legacyCount = loadLegacyQueueCount();
+      const legacyWarning = legacyCount > 0
+        ? `<div class="history-card" style="border-left:5px solid var(--danger)"><strong>Pendencias antigas para revisar</strong><div class="meta">${legacyCount} item(ns) da versao anterior nao tem tecnico associado. Foram preservados e nao serao sincronizados automaticamente.</div></div>`
+        : legacyCount < 0
+          ? '<div class="history-card" style="border-left:5px solid var(--danger)"><strong>Fila antiga ilegivel</strong><div class="meta">Os dados locais foram preservados e nao serao sincronizados automaticamente. Solicite apoio antes de limpar o armazenamento deste aparelho.</div></div>'
+          : '';
       if (!queue.length) {
         box.innerHTML = `
           <div class="step-title">Sincronizacao</div>
-          <div class="meta">Fila local vazia. Este aparelho nao tem pendencias.</div>
+          <div class="meta">Fila deste tecnico vazia.</div>
+          ${legacyWarning}
         `;
         return;
       }
@@ -2587,6 +2753,7 @@
       }).join('');
       box.innerHTML = `
         <div class="step-title">Sincronizacao</div>
+        ${legacyWarning}
         <div class="meta">${queue.length} pendencia(s) neste aparelho. Se estiver travada, copie o diagnostico antes de remover.</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0">
           <button class="secondary" type="button" onclick="syncPortalQueueNow()">Sincronizar agora</button>
@@ -3248,6 +3415,7 @@ Portal: ${currentPortalLink()}${location}`;
     });
 
     window.addEventListener('load', async () => {
+      initializeCustomerSignatureCanvas();
       setSyncState();
       updateInstallButton();
       if ('serviceWorker' in navigator) {
