@@ -30,13 +30,17 @@ if (process.env.NODE_ENV === 'production' && !API_AUTH_REQUIRED) {
 }
 const CLIENT_IMPORT_WORKBOOK = process.env.CLIENT_IMPORT_WORKBOOK ||
   path.resolve(__dirname, '..', 'BASE_CLIENTES_TRATADA_LETEC (1).xlsx');
-const allowedOrigins = String(process.env.ALLOWED_ORIGINS || '')
+const configuredAllowedOrigins = String(process.env.ALLOWED_ORIGINS || '')
   .split(',')
   .map(origin => origin.trim())
   .filter(Boolean);
-if (process.env.NODE_ENV === 'production' && !allowedOrigins.length) {
+if (process.env.NODE_ENV === 'production' && !configuredAllowedOrigins.length) {
   throw new Error('ALLOWED_ORIGINS e obrigatoria em producao');
 }
+const allowedOrigins = Array.from(new Set([
+  ...configuredAllowedOrigins,
+  ...(process.env.NODE_ENV === 'production' ? ['https://letec-logistica.vercel.app'] : [])
+]));
 
 const corsOptions = {
   origin(origin, callback) {
