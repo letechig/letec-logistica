@@ -67,6 +67,12 @@ function makeBuilder(state, table) {
       if (builder._op === 'insert') return { data: builder._inserted, error: null };
       const rows = builder._rows();
       if (builder._op === 'update') {
+        if (table === 'technicians' && builder._payload?.nome) {
+          const duplicateName = state.technicians.some(technician =>
+            technician.nome === builder._payload.nome && !rows.includes(technician)
+          );
+          if (duplicateName) return { data: null, error: { code: '23505' } };
+        }
         rows.forEach(row => Object.assign(row, builder._payload));
         return { data: rows, error: null };
       }
@@ -209,8 +215,8 @@ test('login tecnico usa telefone sem listar nomes e aplica bloqueio progressivo'
   });
 });
 
-test('cadastro e edicao rejeitam telefone ja vinculado a outro tecnico', async () => {
-  await withServer(async (baseUrl) => {
+test('cadastro e edicao rejeitam telefone e nome ja vinculados a outro tecnico', async () => {
+  await withServer(async (baseUrl, state) => {
     const headers = {
       'Content-Type': 'application/json',
       Authorization: 'Bearer admin-token'
@@ -233,6 +239,50 @@ test('cadastro e edicao rejeitam telefone ja vinculado a outro tecnico', async (
     });
     assert.equal(duplicateUpdate.status, 409);
     assert.equal((await duplicateUpdate.json()).code, 'technician_contact_conflict');
+
+    const duplicateNameUpdate = await fetch(`${baseUrl}/api/technicians/t1`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({ nome: state.technicians[1].nome })
+    });
+    assert.equal(duplicateNameUpdate.status, 409);
+  });
+});
+
+test('cadastro e edicao persistem funcao, nome e telefone do tecnico', async () => {
+  await withServer(async (baseUrl, state) => {
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer admin-token'
+    };
+    const createdResponse = await fetch(`${baseUrl}/api/technicians`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        nome: 'Carla',
+        funcao: 'Técnica de campo',
+        telefone: '5511777777777'
+      })
+    });
+    assert.equal(createdResponse.status, 201);
+    const created = await createdResponse.json();
+    assert.equal(created.funcao, 'Técnica de campo');
+
+    const updatedResponse = await fetch(`${baseUrl}/api/technicians/${created.id}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        nome: 'Carla Souza',
+        funcao: 'Supervisora',
+        telefone: '5511666666666'
+      })
+    });
+    assert.equal(updatedResponse.status, 200);
+    const updated = await updatedResponse.json();
+    assert.equal(updated.nome, 'Carla Souza');
+    assert.equal(updated.funcao, 'Supervisora');
+    assert.equal(updated.telefone, '5511666666666');
+    assert.equal(state.technicians.find(technician => technician.id === created.id).funcao, 'Supervisora');
   });
 });
 
