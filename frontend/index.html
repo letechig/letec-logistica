@@ -3270,13 +3270,63 @@ textarea { max-width:100%; }
 
 .tecnicos-container {
 display: grid;
-grid-template-columns: repeat(2, 1fr);
-gap: 8px;
+grid-template-columns: repeat(3, minmax(140px, 1fr));
+gap: 6px 10px;
 }
 
 .tecnicos-container label {
 display: flex;
-gap: 6px;
+align-items: center;
+gap: 8px;
+min-width: 0;
+min-height: 38px;
+margin: 0 !important;
+padding: 7px 9px;
+border: 1px solid #e2e8f0;
+border-radius: 8px;
+background: #fff;
+color: #334155;
+font-size: 12px;
+line-height: 1.25;
+}
+.tecnicos-container label:has(input:checked) {
+border-color: #93c5fd;
+background: #eff6ff;
+color: #1d4ed8;
+}
+.svc-edit-field.tech-field {
+grid-column: 1 / -1;
+}
+.svc-edit-help.tech-suggestion {
+padding: 10px 12px;
+border: 1px solid #bfdbfe;
+border-radius: 10px;
+background: #eff6ff;
+color: #334155;
+font-size: 12px;
+line-height: 1.45;
+}
+.tech-suggestion-name {
+display: block;
+margin-bottom: 3px;
+color: #1e293b;
+}
+.tech-suggestion-meta {
+color: #64748b;
+}
+.tech-suggestion-action {
+display: inline-flex;
+margin-top: 8px;
+}
+@media(max-width:820px) {
+  .tecnicos-container {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media(max-width:520px) {
+  .tecnicos-container {
+    grid-template-columns: 1fr;
+  }
 }
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
@@ -10745,10 +10795,10 @@ function openEditSvc(id) {
               <div class="svc-edit-section-desc">Técnicos, veículo, OS e escopo operacional do serviço.</div>
             </div>
             <div class="svc-edit-grid">
-              <div class="svc-edit-field">
+              <div class="svc-edit-field tech-field">
                 <label class="svc-edit-label">Técnicos</label>
                 <div id="ed-tecnicos-container" class="tecnicos-container svc-edit-checklist"></div>
-                <div id="ed-tech-suggestion" class="svc-edit-help" aria-live="polite">Selecione uma unidade para consultar sugestões de técnico.</div>
+                <div id="ed-tech-suggestion" class="svc-edit-help tech-suggestion" aria-live="polite">Selecione uma unidade para consultar sugestões de técnico.</div>
               </div>
               <div class="svc-edit-field">
                 <label class="svc-edit-label" for="ed-vei">Veículo</label>
@@ -16654,10 +16704,10 @@ async function loadServiceTechnicianRecommendation(prefix = 'ns') {
       ? `Último atendimento: ${formatDateBr(suggestion.last_service_date)}.`
       : '';
     panel.innerHTML = `
-      <div><strong>Sugestão:</strong> ${sanitize(suggestion.technician_name)} · ${sanitize(evidence)}.</div>
-      <div>${sanitize(frequency)}.</div>
-      <div>${sanitize(serviceTypeNote)} ${sanitize(lastDate)}</div>
-      <button type="button" class="btn btn-ghost btn-sm" style="margin-top:6px" ${alreadySelected ? 'disabled' : ''}
+      <strong class="tech-suggestion-name">Sugestão: ${sanitize(suggestion.technician_name)}</strong>
+      <div class="tech-suggestion-meta">${sanitize(evidence)} · ${sanitize(frequency)}.</div>
+      <div class="tech-suggestion-meta">${sanitize(serviceTypeNote)} ${sanitize(lastDate)}</div>
+      <button type="button" class="btn btn-ghost btn-sm tech-suggestion-action" ${alreadySelected ? 'disabled' : ''}
         onclick="applyServiceTechnicianSuggestion(${jsArg(prefix)},${jsArg(suggestion.technician_id)})">
         ${alreadySelected ? 'Já selecionado' : 'Adicionar sugestão'}
       </button>
@@ -17890,10 +17940,10 @@ function openNewSvc(initialData = {}){
                 <div id="ns-tipos-container" class="svc-edit-type-grid"></div>
                 <div id="ns-tipos-preview" class="svc-edit-preview">Nenhum tipo selecionado</div>
               </div>
-              <div class="svc-edit-field">
+              <div class="svc-edit-field tech-field">
                 <label class="svc-edit-label">Técnicos</label>
                 <div id="ns-tecnicos-container" class="tecnicos-container svc-edit-checklist"></div>
-                <div id="ns-tech-suggestion" class="svc-edit-help" aria-live="polite">Selecione uma unidade para consultar sugestões de técnico.</div>
+                <div id="ns-tech-suggestion" class="svc-edit-help tech-suggestion" aria-live="polite">Selecione uma unidade para consultar sugestões de técnico.</div>
               </div>
               <div class="svc-edit-field">
                 <label class="svc-edit-label">Veículo</label>

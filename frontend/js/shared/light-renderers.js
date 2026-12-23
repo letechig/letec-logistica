@@ -7,7 +7,7 @@
     if (!container) return;
 
     container.innerHTML = lista.map(t => `
-      <label style="display:block; margin-bottom:4px;">
+      <label>
         <input type="checkbox" value="${escapeHtmlAttr(t.id)}"
           ${selectedSet.has(String(t.id)) ? 'checked' : ''}>
         ${sanitize(t.nome)}
