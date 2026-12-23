@@ -83,6 +83,7 @@ ON CONFLICT (nome) DO NOTHING;
 CREATE TABLE IF NOT EXISTS technicians (
   id         UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   nome       TEXT,
+  funcao     TEXT,
   telefone   TEXT,
   whatsapp   TEXT,
   ativo      BOOLEAN DEFAULT true,
@@ -90,6 +91,7 @@ CREATE TABLE IF NOT EXISTS technicians (
 );
 
 ALTER TABLE technicians ADD COLUMN IF NOT EXISTS telefone TEXT;
+ALTER TABLE technicians ADD COLUMN IF NOT EXISTS funcao TEXT;
 ALTER TABLE technicians ADD COLUMN IF NOT EXISTS whatsapp TEXT;
 ALTER TABLE technicians ADD COLUMN IF NOT EXISTS portal_pin_hash TEXT;
 ALTER TABLE technicians ADD COLUMN IF NOT EXISTS portal_pin_updated_at TIMESTAMP WITH TIME ZONE;

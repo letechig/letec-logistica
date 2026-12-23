@@ -53,7 +53,8 @@ A secure Node.js backend API for the Letec logistics system that proxies Supabas
 
 ## Portal do Técnico
 
-- Um administrador ou operador cadastra/edita telefone e WhatsApp em **Configurações > Técnicos**. Cada número só pode estar associado a um técnico.
+- Um administrador ou operador cadastra e edita nome, função, telefone e WhatsApp pelo botão **Editar** em **Configurações > Técnicos**. Cada número só pode estar associado a um técnico.
+- Em instalações existentes, execute `migration-add-technician-funcao.sql` antes de usar o campo de função; o campo é opcional e começa vazio.
 - Para liberar o acesso, gere um PIN na configuração do técnico e compartilhe-o diretamente com a pessoa. O PIN tem 6 dígitos e é exibido ao operador uma única vez.
 - O técnico entra com telefone ou código/ID e PIN. O portal não envia OTP por SMS ou WhatsApp.
 - O botão de ajuda para PIN abre o WhatsApp somente quando o número de suporte está configurado no link do portal (`?suporte=`) ou em `letec_suporte_whatsapp`; sem isso, o técnico precisa pedir o PIN ao administrador.

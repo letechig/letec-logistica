@@ -4911,6 +4911,46 @@ async function carregarVeiculos(){
   </div>
 </div>
 
+<!-- MODAL TÉCNICO (NOVO/EDITAR) -->
+<div class="modal-bg" id="cfg-tecnico-modal" role="dialog" aria-modal="true" aria-labelledby="cfg-tec-form-title" tabindex="-1" onclick="if(event.target===event.currentTarget)fecharModalTecnico()">
+  <div class="modal" style="max-width:560px" onclick="event.stopPropagation()">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px">
+      <div>
+        <div class="modal-title" id="cfg-tec-form-title">Novo técnico</div>
+        <div class="section-sub" style="font-size:12px;margin:-10px 0 16px">O técnico entra no portal com o telefone cadastrado ou o código exibido após gerar o PIN.</div>
+      </div>
+      <button class="btn btn-ghost btn-sm" type="button" aria-label="Fechar" onclick="fecharModalTecnico()">Fechar</button>
+    </div>
+    <form onsubmit="event.preventDefault();salvarTecnico()">
+      <input type="hidden" id="cfg-tec-id">
+      <div style="display:flex;flex-direction:column;gap:12px">
+        <div>
+          <label for="cfg-tec-nome" style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:4px;display:block">Nome *</label>
+          <input type="text" id="cfg-tec-nome" class="finput" maxlength="160" placeholder="Nome do técnico" required>
+        </div>
+        <div>
+          <label for="cfg-tec-funcao" style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:4px;display:block">Função</label>
+          <input type="text" id="cfg-tec-funcao" class="finput" maxlength="120" placeholder="Ex.: Técnico de campo">
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+          <div>
+            <label for="cfg-tec-telefone" style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:4px;display:block">Telefone</label>
+            <input type="tel" id="cfg-tec-telefone" class="finput" maxlength="20" placeholder="5511999999999" oninput="this.value=this.value.replace(/\\D/g,'')">
+          </div>
+          <div>
+            <label for="cfg-tec-whatsapp" style="font-size:12px;font-weight:600;color:var(--text2);margin-bottom:4px;display:block">WhatsApp</label>
+            <input type="tel" id="cfg-tec-whatsapp" class="finput" maxlength="20" placeholder="5511999999999" oninput="this.value=this.value.replace(/\\D/g,'')">
+          </div>
+        </div>
+      </div>
+      <div class="flex gap2" style="padding:16px 0 0;border-top:1px solid var(--border);margin-top:16px">
+        <button class="btn btn-ghost btn-sm" type="button" onclick="fecharModalTecnico()">Cancelar</button>
+        <button class="btn btn-primary btn-sm" type="submit" id="cfg-tec-save" style="margin-left:auto">Salvar</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- MODAL TIPO DE SERVIÇO (NOVO/EDITAR) -->
 <div class="modal-bg" id="cfg-tipo-modal" onclick="if(event.target===event.currentTarget)fecharModalTipoServico()">
   <div class="modal" onclick="event.stopPropagation()">
@@ -22783,20 +22823,6 @@ async function carregarTecnicosConfig() {
           </div>
           <button class="btn btn-primary btn-sm" onclick="formNovoTecnico()">+ Novo Técnico</button>
         </div>
-        <div id="form-novo-tecnico" style="display:none;margin-bottom:12px;padding:12px;background:var(--bg2);border-radius:var(--r2)">
-          <div class="card-label" id="cfg-tec-form-title" style="margin-bottom:4px">Novo técnico</div>
-          <div class="section-sub" style="font-size:12px;margin:0 0 10px">O técnico entra no portal com o telefone cadastrado ou o código exibido após gerar o PIN.</div>
-          <input type="hidden" id="cfg-tec-id">
-          <div class="form-row fr-3 mb3">
-            <div class="field"><label>Nome</label><input type="text" id="cfg-tec-nome" placeholder="Nome do técnico"></div>
-            <div class="field"><label>Telefone</label><input type="tel" id="cfg-tec-telefone" placeholder="5511999999999" oninput="this.value=this.value.replace(/\\D/g,'')"></div>
-            <div class="field"><label>WhatsApp</label><input type="tel" id="cfg-tec-whatsapp" placeholder="5511999999999" oninput="this.value=this.value.replace(/\\D/g,'')"></div>
-          </div>
-          <div style="display:flex;gap:8px">
-            <button class="btn btn-primary btn-sm" id="cfg-tec-save" onclick="salvarTecnico()">Salvar</button>
-            <button class="btn btn-ghost btn-sm" onclick="document.getElementById('form-novo-tecnico').style.display='none'">Cancelar</button>
-          </div>
-        </div>
         <div class="tbl-wrap"><table>
           <thead><tr><th>Técnico</th><th>Contato</th><th>Status</th><th>Portal</th><th>Ações</th></tr></thead>
           <tbody>${items.map(t => renderTecnicoConfigRow(t)).join('')}</tbody>
@@ -22809,14 +22835,14 @@ function renderTecnicoConfigRow(t = {}) {
   const contato = [t.telefone, t.whatsapp && t.whatsapp !== t.telefone ? t.whatsapp : ''].filter(Boolean);
   const portalOk = t.portal_login_enabled && t.has_portal_pin;
   return `<tr>
-    <td class="bold"><div>${sanitize(nome)}</div>${portalOk && t.id ? `<div class="mono" style="font-size:10px;color:var(--text3);font-weight:600;margin-top:3px">Código: ${sanitize(String(t.id))}</div>` : ''}</td>
+    <td class="bold"><div>${sanitize(nome)}</div>${t.funcao ? `<div class="section-sub" style="font-size:11px;margin-top:3px">Função: ${sanitize(t.funcao)}</div>` : ''}${portalOk && t.id ? `<div class="mono" style="font-size:10px;color:var(--text3);font-weight:600;margin-top:3px">Código: ${sanitize(String(t.id))}</div>` : ''}</td>
     <td class="mono">${sanitize(contato.length ? contato.join(' · ') : 'sem telefone')}</td>
     <td>${t.ativo ? '<span class="chip chip-green">Ativo</span>' : '<span class="chip chip-orange">Inativo</span>'}</td>
     <td>${portalOk ? '<span class="chip chip-green">Portal habilitado</span>' : '<span class="chip chip-orange">Sem PIN</span>'}</td>
     <td>
       <div style="display:flex;gap:6px;flex-wrap:wrap">
         <button class="btn btn-ghost btn-sm" onclick="toggleTecnico(${jsArg(t.id)}, ${!t.ativo})">${t.ativo ? 'Desativar' : 'Ativar'}</button>
-        <button class="btn btn-ghost btn-sm" onclick="editarTecnicoContato(${jsArg(t.id)}, ${jsArg(nome)}, ${jsArg(t.telefone || '')}, ${jsArg(t.whatsapp || '')})">Editar contato</button>
+        <button class="btn btn-ghost btn-sm" onclick="editarTecnico(${jsArg(t.id)}, ${jsArg(nome)}, ${jsArg(t.funcao || '')}, ${jsArg(t.telefone || '')}, ${jsArg(t.whatsapp || '')})">Editar</button>
         <button class="btn btn-ghost btn-sm" onclick="gerarPinTecnico(${jsArg(t.id)}, ${jsArg(nome)})">${t.has_portal_pin ? 'Trocar PIN' : 'Gerar PIN'}</button>
         <button class="btn btn-ghost btn-sm" onclick="revogarAcessoTecnico(${jsArg(t.id)})">Desconectar sessões</button>
         ${canDeleteRecords() ? `<button class="btn btn-ghost btn-sm" style="color:var(--red)" onclick="excluirTecnico(${jsArg(t.id)}, ${jsArg(nome)})">Excluir</button>` : ''}
@@ -22825,39 +22851,44 @@ function renderTecnicoConfigRow(t = {}) {
   </tr>`;
 }
 function formNovoTecnico() {
-  document.getElementById('form-novo-tecnico').style.display = '';
   document.getElementById('cfg-tec-id').value = '';
   document.getElementById('cfg-tec-form-title').textContent = 'Novo técnico';
   document.getElementById('cfg-tec-save').textContent = 'Salvar';
   document.getElementById('cfg-tec-nome').value = '';
+  document.getElementById('cfg-tec-funcao').value = '';
   document.getElementById('cfg-tec-telefone').value = '';
   document.getElementById('cfg-tec-whatsapp').value = '';
+  document.getElementById('cfg-tecnico-modal').classList.add('open');
   document.getElementById('cfg-tec-nome').focus();
 }
-function editarTecnicoContato(id, nome, telefone, whatsapp) {
-  document.getElementById('form-novo-tecnico').style.display = '';
+function editarTecnico(id, nome, funcao, telefone, whatsapp) {
   document.getElementById('cfg-tec-id').value = String(id);
   document.getElementById('cfg-tec-form-title').textContent = `Editar técnico: ${nome}`;
   document.getElementById('cfg-tec-save').textContent = 'Salvar alterações';
   document.getElementById('cfg-tec-nome').value = nome;
+  document.getElementById('cfg-tec-funcao').value = funcao;
   document.getElementById('cfg-tec-telefone').value = telefone;
   document.getElementById('cfg-tec-whatsapp').value = whatsapp;
-  document.getElementById('cfg-tec-telefone').focus();
-  document.getElementById('form-novo-tecnico').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  document.getElementById('cfg-tecnico-modal').classList.add('open');
+  document.getElementById('cfg-tec-nome').focus();
+}
+function fecharModalTecnico() {
+  document.getElementById('cfg-tecnico-modal').classList.remove('open');
 }
 async function salvarTecnico() {
   const id = document.getElementById('cfg-tec-id')?.value || '';
   const nome = document.getElementById('cfg-tec-nome')?.value.trim();
+  const funcao = document.getElementById('cfg-tec-funcao')?.value.trim() || null;
   const telefone = document.getElementById('cfg-tec-telefone')?.value.trim() || null;
   const whatsapp = document.getElementById('cfg-tec-whatsapp')?.value.trim() || null;
   if (!nome) { toast('Preencha o nome do técnico', 'err'); return; }
   try {
     await requestBackendJson(
       id ? `/api/technicians/${encodeURIComponent(id)}` : '/api/technicians',
-      { method: id ? 'PUT' : 'POST', body: JSON.stringify({ nome, telefone, whatsapp, ...(id ? {} : { ativo: true }) }) }
+      { method: id ? 'PUT' : 'POST', body: JSON.stringify({ nome, funcao, telefone, whatsapp, ...(id ? {} : { ativo: true }) }) }
     );
-    toast(id ? '✅ Contato do técnico atualizado!' : '✅ Técnico salvo!', 'ok');
-    document.getElementById('form-novo-tecnico').style.display = 'none';
+    toast(id ? '✅ Dados do técnico atualizados!' : '✅ Técnico salvo!', 'ok');
+    fecharModalTecnico();
     await carregarTecnicosConfig();
     await carregarTecnicos();
   } catch(e) { toast('❌ Erro: ' + e.message, 'err'); }

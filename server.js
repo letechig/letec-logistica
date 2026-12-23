@@ -1237,6 +1237,7 @@ function normalizeTechnicianPayload(input = {}, options = {}) {
     payload[target] = normalizer ? normalizer(value) : value;
   };
   set('nome', 'nome', value => cleanText(value, 160), '');
+  set('funcao', 'funcao', value => cleanNullableText(value, 120));
   set('telefone', 'telefone', value => cleanNullableText(normalizePhone(value), 20));
   set('whatsapp', 'whatsapp', value => cleanNullableText(normalizePhone(value), 20));
   set('ativo', 'ativo', value => cleanBoolean(value, true), true);
@@ -5629,7 +5630,10 @@ app.put('/api/technicians/:id', strictLimiter, async (req, res) => {
       });
     }
     const { data, error } = await db.from('technicians').update(payload).eq('id', req.params.id).select();
-    if (error) throw error;
+    if (error) {
+      if (error.code === '23505') return res.status(409).json({ error: 'Ja existe um tecnico com este nome' });
+      throw error;
+    }
     const updated = data?.[0] || null;
     if (!updated) return res.status(404).json({ error: 'Tecnico nao encontrado' });
     res.json(updated);
